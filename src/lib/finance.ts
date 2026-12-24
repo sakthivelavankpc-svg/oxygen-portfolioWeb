@@ -3,12 +3,19 @@ import {
   AssetGroup,
   BankAccount,
   BankBalanceSnapshot,
+  CategoryInvestmentAllocation,
   ComputedAssetGroupMetrics,
   ComputedAssetMetrics,
   ComputedBankMetrics,
+  DataRetentionYears,
+  DematInvestmentAllocation,
+  InvestmentSplitMode,
+  NewInvestmentPlan,
   PortfolioSnapshot,
   PortfolioSummary,
   SnapshotGrowthPoint,
+  StorageRetentionReport,
+  TransactionRecord,
 } from '../types';
 
 export function toPaise(rupees: number): number {
@@ -535,4 +542,257 @@ export function calculateBankGrowthSeries(
       periodGrowthPercentage: growthPct,
     };
   });
+}
+
+
+/**
+ * Distributes a total integer-paise amount across weighted items so the sum of
+ * allocated paise matches `totalPaise` exactly (zero rounding drift).
+ */
+function distributePaiseByWeights(totalPaise: number, weights: number[]): number[] {
+  if (totalPaise <= 0 || weights.length === 0) {
+    return weights.map(() => 0);
+  }
+  const safeWeights = weights.map((w) => (Number.isFinite(w) && w > 0 ? w : 0));
+  const sumWeights = safeWeights.reduce((s, w) => s + w, 0);
+  if (sumWeights <= 0) {
+    return weights.map(() => 0);
+  }
+
+  const raw = safeWeights.map((w) => (totalPaise * w) / sumWeights);
+  const floors = raw.map((r) => Math.floor(r));
+  let remainder = totalPaise - floors.reduce((s, v) => s + v, 0);
+
+  const remainders = raw
+    .map((r, idx) => ({ idx, frac: r - floors[idx] }))
+    .sort((a, b) => b.frac - a.frac);
+
+  for (let i = 0; i < remainder && i < remainders.length; i++) {
+    floors[remainders[i].idx] += 1;
+  }
+  return floors;
+}
+
+/**
+ * Calculates how a new monthly investment amount should be split across
+ * Asset Categories (EQUITY, REIT, BOND, GOLD, US, + custom) and down into
+ * each Demat Account inside each category.
+ *
+ * Modes:
+ * - 'target_split': Splits new money strictly by each category's Target Allocation %.
+ * - 'smart_rebalance': Directs new money toward underweight categories first so the
+ *   portfolio moves toward its target split without selling existing holdings.
+ */
+export function calculateNewInvestmentPlan(
+  summary: PortfolioSummary,
+  newInvestmentAmount: number,
+  mode: InvestmentSplitMode = 'target_split'
+): NewInvestmentPlan {
+  const safeAmountPaise = Math.max(0, toPaise(newInvestmentAmount));
+  const currentTotalPaise = toPaise(summary.totalCurrentValue);
+  const projectedTotalPaise = currentTotalPaise + safeAmountPaise;
+  const groups = summary.assetGroups;
+
+  if (groups.length === 0) {
+    return {
+      investmentAmount: fromPaise(safeAmountPaise),
+      mode,
+      currentPortfolioValue: summary.totalCurrentValue,
+      projectedPortfolioValue: fromPaise(projectedTotalPaise),
+      categories: [],
+    };
+  }
+
+  let weights: number[];
+  if (mode === 'smart_rebalance' && safeAmountPaise > 0) {
+    const shortfalls = groups.map((g) => {
+      const targetProjectedPaise = Math.round((projectedTotalPaise * round2(g.targetPercentage)) / 100);
+      const currentNetPaise = toPaise(g.netCurrentValue);
+      return Math.max(0, targetProjectedPaise - currentNetPaise);
+    });
+    const totalShortfall = shortfalls.reduce((s, v) => s + v, 0);
+    weights =
+      totalShortfall > 0
+        ? shortfalls
+        : groups.map((g) => Math.max(0, round2(g.targetPercentage)));
+  } else {
+    weights = groups.map((g) => Math.max(0, round2(g.targetPercentage)));
+  }
+
+  const allocatedGroupPaise = distributePaiseByWeights(safeAmountPaise, weights);
+
+  const categories: CategoryInvestmentAllocation[] = groups.map((g, idx) => {
+    const allocPaise = allocatedGroupPaise[idx] ?? 0;
+    const currentNetPaise = toPaise(g.netCurrentValue);
+    const projectedNetPaise = currentNetPaise + allocPaise;
+    const splitPct = safeAmountPaise > 0 ? round2((allocPaise / safeAmountPaise) * 100) : 0;
+    const projectedPct =
+      projectedTotalPaise > 0 ? round2((projectedNetPaise / projectedTotalPaise) * 100) : 0;
+
+    // Split this category's new investment across its Demat Accounts
+    const accounts = g.accounts;
+    const hasCustomDematTargets = accounts.some((a) => round2(a.targetPercentage) > 0);
+    const dematWeights = hasCustomDematTargets
+      ? accounts.map((a) => Math.max(0, round2(a.targetPercentage)))
+      : accounts.map(() => 1);
+    const dematAllocPaise = distributePaiseByWeights(allocPaise, dematWeights);
+
+    const dematSplits: DematInvestmentAllocation[] = accounts.map((acc, aIdx) => {
+      const dAllocPaise = dematAllocPaise[aIdx] ?? 0;
+      const dCurPaise = toPaise(acc.currentValue);
+      return {
+        assetId: acc.id,
+        name: acc.name,
+        colorHex: acc.colorHex,
+        currentValue: acc.currentValue,
+        targetSharePercentage: round2(acc.targetPercentage),
+        splitPercentage: allocPaise > 0 ? round2((dAllocPaise / allocPaise) * 100) : 0,
+        allocatedAmount: fromPaise(dAllocPaise),
+        projectedValue: fromPaise(dCurPaise + dAllocPaise),
+      };
+    });
+
+    return {
+      groupId: g.id,
+      name: g.name,
+      colorHex: g.colorHex,
+      currentNetValue: g.netCurrentValue,
+      currentPercentage: g.actualPercentage,
+      targetPercentage: g.targetPercentage,
+      splitPercentage: splitPct,
+      allocatedAmount: fromPaise(allocPaise),
+      projectedValue: fromPaise(projectedNetPaise),
+      projectedPercentage: projectedPct,
+      dematSplits,
+    };
+  });
+
+  return {
+    investmentAmount: fromPaise(safeAmountPaise),
+    mode,
+    currentPortfolioValue: summary.totalCurrentValue,
+    projectedPortfolioValue: fromPaise(projectedTotalPaise),
+    categories,
+  };
+}
+
+/**
+ * Estimates Supabase Free Tier (500 MB) storage usage and identifies old historical
+ * transactions & snapshots older than 1 year or 2 years (or expiring within 30 days)
+ * so the user receives a proactive warning and can download an Excel backup before cleanup.
+ */
+export function analyzeStorageAndRetention(params: {
+  assetGroups: AssetGroup[];
+  assets: AssetCategory[];
+  banks: BankAccount[];
+  transactions: TransactionRecord[];
+  portfolioSnapshots: PortfolioSnapshot[];
+  bankSnapshots: BankBalanceSnapshot[];
+  retentionYears: DataRetentionYears;
+  autoDeleteOldData: boolean;
+  referenceDate?: Date;
+}): StorageRetentionReport {
+  const {
+    assetGroups,
+    assets,
+    banks,
+    transactions,
+    portfolioSnapshots,
+    bankSnapshots,
+    retentionYears,
+    autoDeleteOldData,
+    referenceDate = new Date(),
+  } = params;
+
+  const limitMb = 500;
+  const totalRows =
+    assetGroups.length +
+    assets.length +
+    banks.length +
+    transactions.length +
+    portfolioSnapshots.length +
+    bankSnapshots.length;
+
+  // Estimate PostgreSQL footprint (JSON payload + ~2.5x index/WAL overhead + ~2.4 MB base schema)
+  const payloadBytes = JSON.stringify({
+    assetGroups,
+    assets,
+    banks,
+    transactions,
+    portfolioSnapshots,
+    bankSnapshots,
+  }).length;
+  const estimatedUsedMb = round2(2.4 + (payloadBytes * 2.5) / (1024 * 1024));
+  const usagePercentage = round2(Math.min(100, (estimatedUsedMb / limitMb) * 100));
+
+  const datedRecords: string[] = [
+    ...transactions.map((t) => t.transactionDate),
+    ...portfolioSnapshots.map((s) => s.snapshotDate),
+    ...bankSnapshots.map((s) => s.snapshotDate),
+  ]
+    .filter((d) => Boolean(d))
+    .sort();
+
+  const oldestRecordDate = datedRecords.length > 0 ? datedRecords[0] : null;
+
+  if (retentionYears === 0) {
+    return {
+      limitMb,
+      estimatedUsedMb,
+      usagePercentage,
+      totalRows,
+      retentionYears,
+      autoDeleteOldData: false,
+      cutoffDateIso: null,
+      expiredTransactionsCount: 0,
+      expiredPortfolioSnapshotsCount: 0,
+      expiredBankSnapshotsCount: 0,
+      totalExpiredCount: 0,
+      expiringSoonCount: 0,
+      oldestRecordDate,
+      shouldWarn: usagePercentage >= 75,
+    };
+  }
+
+  const cutoff = new Date(referenceDate);
+  cutoff.setFullYear(cutoff.getFullYear() - retentionYears);
+  const cutoffDateIso = cutoff.toISOString().slice(0, 10);
+
+  const soonCutoff = new Date(cutoff);
+  soonCutoff.setDate(soonCutoff.getDate() + 30);
+  const soonDateIso = soonCutoff.toISOString().slice(0, 10);
+
+  const expiredTransactionsCount = transactions.filter(
+    (t) => t.transactionDate && t.transactionDate < cutoffDateIso
+  ).length;
+  const expiredPortfolioSnapshotsCount = portfolioSnapshots.filter(
+    (s) => s.snapshotDate && s.snapshotDate < cutoffDateIso
+  ).length;
+  const expiredBankSnapshotsCount = bankSnapshots.filter(
+    (s) => s.snapshotDate && s.snapshotDate < cutoffDateIso
+  ).length;
+
+  const totalExpiredCount =
+    expiredTransactionsCount + expiredPortfolioSnapshotsCount + expiredBankSnapshotsCount;
+
+  const expiringSoonCount = datedRecords.filter(
+    (d) => d >= cutoffDateIso && d <= soonDateIso
+  ).length;
+
+  return {
+    limitMb,
+    estimatedUsedMb,
+    usagePercentage,
+    totalRows,
+    retentionYears,
+    autoDeleteOldData,
+    cutoffDateIso,
+    expiredTransactionsCount,
+    expiredPortfolioSnapshotsCount,
+    expiredBankSnapshotsCount,
+    totalExpiredCount,
+    expiringSoonCount,
+    oldestRecordDate,
+    shouldWarn: totalExpiredCount > 0 || expiringSoonCount > 0 || usagePercentage >= 75,
+  };
 }

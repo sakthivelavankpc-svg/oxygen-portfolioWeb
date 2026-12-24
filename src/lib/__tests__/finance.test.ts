@@ -9,6 +9,8 @@ import {
   calculateBankGrowthSeries,
   calculateBankMetrics,
   calculatePortfolioGrowthSeries,
+  analyzeStorageAndRetention,
+  calculateNewInvestmentPlan,
   calculatePortfolioSummary,
   formatINR,
   formatIndianInteger,
@@ -327,5 +329,63 @@ describe('Oxygen Portfolio — Financial Calculation Engine', () => {
     ];
     expect(calculateBankGrowthSeries(bankSnaps)[1].periodGrowthPercentage).toBe(20);
     expect(maskAccountNumber('123456789012', true)).toBe('•••• 9012');
+  });
+});
+
+
+describe('New Monthly Investment Split & Retention Analysis', () => {
+  it('splits a new monthly investment accurately by target % and smart rebalance', () => {
+    const groups = [
+      { id: 'g-eq', portfolioId: 'p1', name: 'EQUITY', colorHex: '#4F86F7', targetPercentage: 40, deductFromParent: false, sortOrder: 1, updatedAt: '' },
+      { id: 'g-reit', portfolioId: 'p1', name: 'REIT', colorHex: '#B589F6', targetPercentage: 10, parentGroupId: 'g-eq', deductFromParent: true, sortOrder: 2, updatedAt: '' },
+      { id: 'g-bond', portfolioId: 'p1', name: 'BOND', colorHex: '#F2B452', targetPercentage: 25, deductFromParent: false, sortOrder: 3, updatedAt: '' },
+      { id: 'g-gold', portfolioId: 'p1', name: 'GOLD', colorHex: '#EAB308', targetPercentage: 10, deductFromParent: false, sortOrder: 4, updatedAt: '' },
+      { id: 'g-us', portfolioId: 'p1', name: 'US', colorHex: '#14B8A6', targetPercentage: 15, deductFromParent: false, sortOrder: 5, updatedAt: '' },
+    ];
+    const assets = [
+      { id: 'a1', portfolioId: 'p1', assetGroupId: 'g-eq', name: 'APPA ANGEL', colorHex: '#4F86F7', targetPercentage: 60, investedAmount: 500000, currentValue: 600000, sortOrder: 1, updatedAt: '' },
+      { id: 'a2', portfolioId: 'p1', assetGroupId: 'g-eq', name: 'KS ANGEL', colorHex: '#4F86F7', targetPercentage: 40, investedAmount: 400000, currentValue: 400000, sortOrder: 2, updatedAt: '' },
+      { id: 'a3', portfolioId: 'p1', assetGroupId: 'g-reit', name: 'PGINVIT', colorHex: '#B589F6', targetPercentage: 100, investedAmount: 200000, currentValue: 200000, sortOrder: 3, updatedAt: '' },
+    ];
+
+    const summary = calculatePortfolioSummary(assets, [], groups);
+    const targetPlan = calculateNewInvestmentPlan(summary, 100000, 'target_split');
+    expect(targetPlan.categories.find((c) => c.name === 'EQUITY')?.allocatedAmount).toBe(40000);
+    expect(targetPlan.categories.find((c) => c.name === 'REIT')?.allocatedAmount).toBe(10000);
+    expect(targetPlan.categories.find((c) => c.name === 'BOND')?.allocatedAmount).toBe(25000);
+    expect(targetPlan.categories.find((c) => c.name === 'GOLD')?.allocatedAmount).toBe(10000);
+    expect(targetPlan.categories.find((c) => c.name === 'US')?.allocatedAmount).toBe(15000);
+
+    // Per-demat split inside EQUITY (60% / 40% of 40,000)
+    const eqSplits = targetPlan.categories.find((c) => c.name === 'EQUITY')?.dematSplits ?? [];
+    expect(eqSplits[0]?.allocatedAmount).toBe(24000);
+    expect(eqSplits[1]?.allocatedAmount).toBe(16000);
+
+    // Smart rebalance should direct new money to underweight BOND/GOLD/US first
+    const smartPlan = calculateNewInvestmentPlan(summary, 100000, 'smart_rebalance');
+    const smartSum = smartPlan.categories.reduce((s, c) => s + c.allocatedAmount, 0);
+    expect(smartSum).toBe(100000);
+    expect(smartPlan.categories.find((c) => c.name === 'BOND')?.allocatedAmount).toBeGreaterThan(0);
+  });
+
+  it('detects old transactions older than 1 year and triggers warning', () => {
+    const report = analyzeStorageAndRetention({
+      assetGroups: [],
+      assets: [],
+      banks: [],
+      transactions: [
+        { id: 't1', transactionType: 'BANK_DEPOSIT', amount: 1000, transactionDate: '2024-01-10', description: 'Old', createdAt: '' },
+        { id: 't2', transactionType: 'BANK_DEPOSIT', amount: 2000, transactionDate: '2026-12-01', description: 'Recent', createdAt: '' },
+      ],
+      portfolioSnapshots: [],
+      bankSnapshots: [],
+      retentionYears: 1,
+      autoDeleteOldData: false,
+      referenceDate: new Date('2026-12-24T00:00:00Z'),
+    });
+    expect(report.limitMb).toBe(500);
+    expect(report.expiredTransactionsCount).toBe(1);
+    expect(report.totalExpiredCount).toBe(1);
+    expect(report.shouldWarn).toBe(true);
   });
 });

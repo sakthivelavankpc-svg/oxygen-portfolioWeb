@@ -1,6 +1,7 @@
 export type NavigationTab =
   | 'dashboard'
   | 'portfolio'
+  | 'invest'
   | 'assets'
   | 'banks'
   | 'oxygen'
@@ -18,6 +19,10 @@ export type TransactionType =
   | 'ASSET_VALUATION';
 
 export type SnapshotType = 'MOM' | 'YOY';
+
+export type DataRetentionYears = 0 | 1 | 2;
+
+export type InvestmentSplitMode = 'target_split' | 'smart_rebalance';
 
 /**
  * Top-level Asset Category (e.g. EQUITY, REIT, BOND, GOLD, US, or custom future categories).
@@ -84,6 +89,56 @@ export interface ComputedAssetGroupMetrics extends AssetGroup {
   rebalanceAmount: number; // (totalPortfolioValue * target% / 100) - netCurrentValue
   dematTargetShareSum: number; // Sum of target share % across demat accounts inside this category
   accounts: ComputedAssetMetrics[];
+}
+
+export interface DematInvestmentAllocation {
+  assetId: string;
+  name: string;
+  colorHex: string;
+  currentValue: number;
+  targetSharePercentage: number;
+  splitPercentage: number;
+  allocatedAmount: number;
+  projectedValue: number;
+}
+
+export interface CategoryInvestmentAllocation {
+  groupId: string;
+  name: string;
+  colorHex: string;
+  currentNetValue: number;
+  currentPercentage: number;
+  targetPercentage: number;
+  splitPercentage: number; // % of THIS month's new investment going to this category
+  allocatedAmount: number; // Exact INR to invest in this category
+  projectedValue: number;
+  projectedPercentage: number;
+  dematSplits: DematInvestmentAllocation[];
+}
+
+export interface NewInvestmentPlan {
+  investmentAmount: number;
+  mode: InvestmentSplitMode;
+  currentPortfolioValue: number;
+  projectedPortfolioValue: number;
+  categories: CategoryInvestmentAllocation[];
+}
+
+export interface StorageRetentionReport {
+  limitMb: number; // 500 MB Supabase Free Tier
+  estimatedUsedMb: number;
+  usagePercentage: number;
+  totalRows: number;
+  retentionYears: DataRetentionYears;
+  autoDeleteOldData: boolean;
+  cutoffDateIso: string | null;
+  expiredTransactionsCount: number;
+  expiredPortfolioSnapshotsCount: number;
+  expiredBankSnapshotsCount: number;
+  totalExpiredCount: number;
+  expiringSoonCount: number; // Records within 30 days of reaching 1yr/2yr limit
+  oldestRecordDate: string | null;
+  shouldWarn: boolean;
 }
 
 export interface BankAccount {
@@ -170,6 +225,8 @@ export interface ApplicationSettings {
   showPaise: boolean;
   defaultHistoryView: SnapshotType;
   themeMode: 'light' | 'dark';
+  dataRetentionYears: DataRetentionYears;
+  autoDeleteOldData: boolean;
 }
 
 export interface PortfolioSummary {

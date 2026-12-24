@@ -7,7 +7,9 @@ import {
   BankBalanceSnapshot,
   PortfolioSnapshot,
   PortfolioSummary,
+  DataRetentionYears,
   SnapshotType,
+  StorageRetentionReport,
   TransactionRecord,
 } from '../types';
 import {
@@ -17,9 +19,11 @@ import {
   applyBankDeposit,
   applyBankTransfer,
   applyBankWithdrawal,
+  analyzeStorageAndRetention,
   calculatePortfolioSummary,
   round2,
 } from '../lib/finance';
+import { exportFullBackupExcel } from '../lib/excelBackup';
 import { createDefaultAssetGroups, createSampleDataset } from '../lib/sampleData';
 import { supabase } from '../lib/supabase';
 import { useAuth } from './AuthContext';
@@ -46,6 +50,9 @@ interface PortfolioContextValue {
   bankSnapshots: BankBalanceSnapshot[];
   settings: ApplicationSettings;
   summary: PortfolioSummary;
+  storageReport: StorageRetentionReport;
+  retentionNotice: string | null;
+  dismissRetentionNotice: () => void;
   loading: boolean;
   isOnline: boolean;
   syncStatus: SyncStatus;
@@ -105,6 +112,12 @@ interface PortfolioContextValue {
   loadSampleData: () => Promise<void>;
   clearAllData: () => Promise<void>;
   importBackupJson: (rawJson: string) => Promise<void>;
+  purgeOldData: (years: 1 | 2) => Promise<{
+    deletedTransactions: number;
+    deletedPortfolioSnapshots: number;
+    deletedBankSnapshots: number;
+  }>;
+  downloadFullExcelBackup: () => void;
 }
 
 const DEFAULT_SETTINGS: ApplicationSettings = {
@@ -112,9 +125,46 @@ const DEFAULT_SETTINGS: ApplicationSettings = {
   showPaise: true,
   defaultHistoryView: 'MOM',
   themeMode: 'light',
+  dataRetentionYears: 2,
+  autoDeleteOldData: false,
 };
 
 const LOCAL_STORAGE_KEY = 'oxygen_portfolio_local_store_v2';
+const RETENTION_PREFS_KEY = 'oxygen_portfolio_retention_v1';
+
+function readRetentionPrefs(): { dataRetentionYears: DataRetentionYears; autoDeleteOldData: boolean } {
+  try {
+    const raw = localStorage.getItem(RETENTION_PREFS_KEY);
+    if (raw) {
+      const parsed = JSON.parse(raw) as {
+        dataRetentionYears?: number;
+        autoDeleteOldData?: boolean;
+      };
+      const yrs: DataRetentionYears =
+        parsed.dataRetentionYears === 0 || parsed.dataRetentionYears === 1 || parsed.dataRetentionYears === 2
+          ? parsed.dataRetentionYears
+          : 2;
+      return {
+        dataRetentionYears: yrs,
+        autoDeleteOldData: Boolean(parsed.autoDeleteOldData),
+      };
+    }
+  } catch {
+    // Fallback
+  }
+  return { dataRetentionYears: 2, autoDeleteOldData: false };
+}
+
+function saveRetentionPrefs(prefs: {
+  dataRetentionYears: DataRetentionYears;
+  autoDeleteOldData: boolean;
+}): void {
+  try {
+    localStorage.setItem(RETENTION_PREFS_KEY, JSON.stringify(prefs));
+  } catch {
+    // Ignore
+  }
+}
 
 const PortfolioContext = createContext<PortfolioContextValue | undefined>(undefined);
 
@@ -172,7 +222,12 @@ export const PortfolioProvider: React.FC<{ children: React.ReactNode }> = ({ chi
   const [transactions, setTransactions] = useState<TransactionRecord[]>([]);
   const [portfolioSnapshots, setPortfolioSnapshots] = useState<PortfolioSnapshot[]>([]);
   const [bankSnapshots, setBankSnapshots] = useState<BankBalanceSnapshot[]>([]);
-  const [settings, setSettings] = useState<ApplicationSettings>(DEFAULT_SETTINGS);
+  const [settings, setSettings] = useState<ApplicationSettings>(() => ({
+    ...DEFAULT_SETTINGS,
+    ...readRetentionPrefs(),
+  }));
+  const [retentionNotice, setRetentionNotice] = useState<string | null>(null);
+  const [autoPurgeRan, setAutoPurgeRan] = useState<boolean>(false);
   const [loading, setLoading] = useState<boolean>(true);
   const [isOnline, setIsOnline] = useState<boolean>(
     typeof navigator !== 'undefined' ? navigator.onLine : true
@@ -408,11 +463,14 @@ export const PortfolioProvider: React.FC<{ children: React.ReactNode }> = ({ chi
       );
 
       if (setRes.data) {
+        const retPrefs = readRetentionPrefs();
         setSettings({
           maskAccountNumbers: Boolean(setRes.data.mask_account_numbers),
           showPaise: Boolean(setRes.data.show_paise),
           defaultHistoryView: setRes.data.default_history_view === 'YOY' ? 'YOY' : 'MOM',
           themeMode: setRes.data.theme_mode === 'dark' ? 'dark' : 'light',
+          dataRetentionYears: retPrefs.dataRetentionYears,
+          autoDeleteOldData: retPrefs.autoDeleteOldData,
         });
       }
 
@@ -432,6 +490,30 @@ export const PortfolioProvider: React.FC<{ children: React.ReactNode }> = ({ chi
   const summary = useMemo(
     () => calculatePortfolioSummary(assets, banks, assetGroups),
     [assets, banks, assetGroups]
+  );
+
+  const storageReport = useMemo(
+    () =>
+      analyzeStorageAndRetention({
+        assetGroups,
+        assets,
+        banks,
+        transactions,
+        portfolioSnapshots,
+        bankSnapshots,
+        retentionYears: settings.dataRetentionYears,
+        autoDeleteOldData: settings.autoDeleteOldData,
+      }),
+    [
+      assetGroups,
+      assets,
+      banks,
+      transactions,
+      portfolioSnapshots,
+      bankSnapshots,
+      settings.dataRetentionYears,
+      settings.autoDeleteOldData,
+    ]
   );
 
   // ── TOP-LEVEL ASSET CATEGORY (AssetGroup) MUTATIONS ────────────────────────
@@ -1259,6 +1341,10 @@ export const PortfolioProvider: React.FC<{ children: React.ReactNode }> = ({ chi
   const updateSettings = async (patch: Partial<ApplicationSettings>) => {
     const next = { ...settings, ...patch };
     setSettings(next);
+    saveRetentionPrefs({
+      dataRetentionYears: next.dataRetentionYears,
+      autoDeleteOldData: next.autoDeleteOldData,
+    });
     if (useCloud && supabase && user && navigator.onLine) {
       await supabase.from('application_settings').upsert(
         {
@@ -1402,6 +1488,133 @@ export const PortfolioProvider: React.FC<{ children: React.ReactNode }> = ({ chi
     });
   };
 
+  const purgeOldData = useCallback(
+    async (years: 1 | 2) => {
+      const cutoff = new Date();
+      cutoff.setFullYear(cutoff.getFullYear() - years);
+      const cutoffIso = cutoff.toISOString().slice(0, 10);
+
+      const expiredTxs = transactions.filter(
+        (t) => t.transactionDate && t.transactionDate < cutoffIso
+      );
+      const expiredPs = portfolioSnapshots.filter(
+        (s) => s.snapshotDate && s.snapshotDate < cutoffIso
+      );
+      const expiredBs = bankSnapshots.filter(
+        (s) => s.snapshotDate && s.snapshotDate < cutoffIso
+      );
+
+      if (useCloud && supabase && user && navigator.onLine) {
+        setSyncStatus('syncing');
+        const ops = [];
+        if (expiredTxs.length > 0) {
+          ops.push(
+            supabase
+              .from('transactions')
+              .delete()
+              .eq('user_id', user.id)
+              .lt('transaction_date', cutoffIso)
+          );
+        }
+        if (expiredPs.length > 0) {
+          ops.push(
+            supabase
+              .from('portfolio_snapshots')
+              .delete()
+              .eq('user_id', user.id)
+              .lt('snapshot_date', cutoffIso)
+          );
+        }
+        if (expiredBs.length > 0) {
+          ops.push(
+            supabase
+              .from('bank_balance_snapshots')
+              .delete()
+              .eq('user_id', user.id)
+              .lt('snapshot_date', cutoffIso)
+          );
+        }
+        await Promise.all(ops);
+        setSyncStatus('synced');
+      }
+
+      const nextTxs = transactions.filter(
+        (t) => !t.transactionDate || t.transactionDate >= cutoffIso
+      );
+      const nextPs = portfolioSnapshots.filter(
+        (s) => !s.snapshotDate || s.snapshotDate >= cutoffIso
+      );
+      const nextBs = bankSnapshots.filter(
+        (s) => !s.snapshotDate || s.snapshotDate >= cutoffIso
+      );
+
+      setTransactions(nextTxs);
+      setPortfolioSnapshots(nextPs);
+      setBankSnapshots(nextBs);
+      if (!useCloud) {
+        persistLocal({
+          transactions: nextTxs,
+          portfolioSnapshots: nextPs,
+          bankSnapshots: nextBs,
+        });
+      }
+
+      return {
+        deletedTransactions: expiredTxs.length,
+        deletedPortfolioSnapshots: expiredPs.length,
+        deletedBankSnapshots: expiredBs.length,
+      };
+    },
+    [transactions, portfolioSnapshots, bankSnapshots, useCloud, user, persistLocal]
+  );
+
+  // Automatic cleanup when user enables Auto-Delete Old Data (1 Year or 2 Years)
+  useEffect(() => {
+    if (
+      loading ||
+      autoPurgeRan ||
+      !settings.autoDeleteOldData ||
+      settings.dataRetentionYears === 0 ||
+      storageReport.totalExpiredCount === 0
+    ) {
+      return;
+    }
+    setAutoPurgeRan(true);
+    const yrs = settings.dataRetentionYears;
+    void purgeOldData(yrs).then((res) => {
+      const total =
+        res.deletedTransactions +
+        res.deletedPortfolioSnapshots +
+        res.deletedBankSnapshots;
+      if (total > 0) {
+        setRetentionNotice(
+          `Auto-cleanup removed ${total} old history record${total === 1 ? '' : 's'} older than ${yrs} year${yrs === 1 ? '' : 's'} to keep your 500 MB Supabase storage light. Download an Excel backup anytime.`
+        );
+      }
+    });
+  }, [
+    loading,
+    autoPurgeRan,
+    settings.autoDeleteOldData,
+    settings.dataRetentionYears,
+    storageReport.totalExpiredCount,
+    purgeOldData,
+  ]);
+
+  const downloadFullExcelBackup = useCallback(() => {
+    exportFullBackupExcel({
+      summary,
+      assetGroups,
+      assets,
+      banks,
+      transactions,
+      portfolioSnapshots,
+      bankSnapshots,
+    });
+  }, [summary, assetGroups, assets, banks, transactions, portfolioSnapshots, bankSnapshots]);
+
+  const dismissRetentionNotice = useCallback(() => setRetentionNotice(null), []);
+
   return (
     <PortfolioContext.Provider
       value={{
@@ -1414,6 +1627,9 @@ export const PortfolioProvider: React.FC<{ children: React.ReactNode }> = ({ chi
         bankSnapshots,
         settings,
         summary,
+        storageReport,
+        retentionNotice,
+        dismissRetentionNotice,
         loading,
         isOnline,
         syncStatus,
@@ -1440,6 +1656,8 @@ export const PortfolioProvider: React.FC<{ children: React.ReactNode }> = ({ chi
         loadSampleData,
         clearAllData,
         importBackupJson,
+        purgeOldData,
+        downloadFullExcelBackup,
       }}
     >
       {children}

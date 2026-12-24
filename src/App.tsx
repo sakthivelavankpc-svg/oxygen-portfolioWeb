@@ -6,6 +6,7 @@ import { AuthScreen } from './components/AuthScreen';
 import { Layout } from './components/Layout';
 import { DashboardPage } from './pages/DashboardPage';
 import { PortfolioPage } from './pages/PortfolioPage';
+import { InvestPage } from './pages/InvestPage';
 import { AssetManagementPage } from './pages/AssetManagementPage';
 import { BankAccountsPage } from './pages/BankAccountsPage';
 import { OxygenManagementPage } from './pages/OxygenManagementPage';
@@ -33,6 +34,8 @@ const AuthenticatedShell: React.FC = () => {
         return <DashboardPage onNavigate={setActiveTab} />;
       case 'portfolio':
         return <PortfolioPage />;
+      case 'invest':
+        return <InvestPage />;
       case 'assets':
         return <AssetManagementPage />;
       case 'banks':

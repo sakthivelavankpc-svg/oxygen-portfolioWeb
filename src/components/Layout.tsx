@@ -2,6 +2,7 @@ import React, { useState } from 'react';
 import {
   LayoutDashboard,
   PieChart,
+  TrendingUp,
   Layers,
   Landmark,
   ShieldPlus,
@@ -14,12 +15,14 @@ import {
   Cloud,
   CloudOff,
   RefreshCw,
+  FileSpreadsheet,
 } from 'lucide-react';
 import { NavigationTab } from '../types';
 import { usePortfolio } from '../context/PortfolioContext';
 import { useAuth } from '../context/AuthContext';
 import { OfflineBanner } from './OfflineBanner';
 import { InstallPwaBanner } from './InstallPwaBanner';
+import { RetentionWarningBanner } from './RetentionWarningBanner';
 
 export interface NavItem {
   id: NavigationTab;
@@ -31,6 +34,7 @@ export interface NavItem {
 export const NAV_ITEMS: NavItem[] = [
   { id: 'dashboard', label: 'Dashboard', shortLabel: 'Home', icon: LayoutDashboard },
   { id: 'portfolio', label: 'Portfolio', shortLabel: 'Portfolio', icon: PieChart },
+  { id: 'invest', label: 'Invest', shortLabel: 'Invest', icon: TrendingUp },
   { id: 'assets', label: 'Asset Management', shortLabel: 'Assets', icon: Layers },
   { id: 'banks', label: 'Bank Accounts', shortLabel: 'Banks', icon: Landmark },
   { id: 'oxygen', label: 'Oxygen Management', shortLabel: 'Oxygen', icon: ShieldPlus },
@@ -40,7 +44,7 @@ export const NAV_ITEMS: NavItem[] = [
   { id: 'settings', label: 'Settings', shortLabel: 'Settings', icon: Settings },
 ];
 
-const MOBILE_PRIMARY_TABS: NavigationTab[] = ['dashboard', 'portfolio', 'banks', 'oxygen'];
+const MOBILE_PRIMARY_TABS: NavigationTab[] = ['dashboard', 'portfolio', 'invest', 'oxygen'];
 
 interface LayoutProps {
   activeTab: NavigationTab;
@@ -50,7 +54,7 @@ interface LayoutProps {
 
 export const Layout: React.FC<LayoutProps> = ({ activeTab, onSelectTab, children }) => {
   const [moreOpen, setMoreOpen] = useState(false);
-  const { syncStatus, refreshData } = usePortfolio();
+  const { syncStatus, refreshData, downloadFullExcelBackup } = usePortfolio();
   const { displayName, isDemoMode } = useAuth();
 
   const currentNav = NAV_ITEMS.find((n) => n.id === activeTab) ?? NAV_ITEMS[0];
@@ -94,7 +98,7 @@ export const Layout: React.FC<LayoutProps> = ({ activeTab, onSelectTab, children
           </div>
           <div>
             <div className="text-base font-bold leading-tight">Oxygen Portfolio</div>
-            <div className="text-[11px] text-blue-100">Wealth & Emergency Cash</div>
+            <div className="text-[11px] text-blue-100">Wealth &amp; Emergency Cash</div>
           </div>
         </div>
 
@@ -120,7 +124,18 @@ export const Layout: React.FC<LayoutProps> = ({ activeTab, onSelectTab, children
           })}
         </nav>
 
-        <div className="border-t border-slate-100 p-4">
+        {/* Always-Available Full Excel Backup + User Sync Status */}
+        <div className="space-y-3 border-t border-slate-100 p-4">
+          <button
+            type="button"
+            onClick={downloadFullExcelBackup}
+            className="flex w-full items-center justify-center gap-2 rounded-xl border border-emerald-200 bg-emerald-50 px-3 py-2 text-xs font-bold text-emerald-800 transition hover:bg-emerald-100"
+            title="Download a complete Excel (.xlsx) backup of your entire website"
+          >
+            <FileSpreadsheet className="h-4 w-4 text-emerald-600" />
+            Download Excel Backup
+          </button>
+
           <div className="flex items-center justify-between">
             <div className="min-w-0">
               <p className="truncate text-xs font-semibold text-slate-800">{displayName}</p>
@@ -140,7 +155,7 @@ export const Layout: React.FC<LayoutProps> = ({ activeTab, onSelectTab, children
 
       {/* Main Content Area */}
       <div className="flex min-h-screen flex-1 flex-col lg:pl-64">
-        {/* Top App Bar (matches Oxygen Portfolio blue header on mobile/tablet & clean bar on desktop) */}
+        {/* Top App Bar */}
         <header className="no-print oxygen-topbar sticky top-0 z-30 flex items-center justify-between px-4 py-3.5 text-white shadow-sm lg:border-b lg:border-slate-200 lg:bg-white lg:bg-none lg:px-8 lg:text-slate-900 lg:shadow-none">
           <div className="flex items-center gap-2.5">
             <div className="flex h-8 w-8 items-center justify-center rounded-lg bg-white/15 text-sm font-extrabold lg:hidden">
@@ -150,6 +165,15 @@ export const Layout: React.FC<LayoutProps> = ({ activeTab, onSelectTab, children
           </div>
 
           <div className="flex items-center gap-2">
+            <button
+              type="button"
+              onClick={downloadFullExcelBackup}
+              className="inline-flex items-center gap-1.5 rounded-lg bg-white/15 px-2.5 py-1.5 text-xs font-bold text-white hover:bg-white/25 lg:border lg:border-emerald-200 lg:bg-emerald-50 lg:text-emerald-800 lg:hover:bg-emerald-100"
+              title="Download full Excel (.xlsx) backup"
+            >
+              <FileSpreadsheet className="h-4 w-4" />
+              <span className="hidden sm:inline">Excel Backup</span>
+            </button>
             <div className="lg:hidden">{syncBadge()}</div>
             <button
               type="button"
@@ -165,6 +189,7 @@ export const Layout: React.FC<LayoutProps> = ({ activeTab, onSelectTab, children
         <main className="mx-auto w-full max-w-7xl flex-1 px-4 pb-24 pt-4 sm:px-6 lg:px-8 lg:pb-10 lg:pt-6">
           <InstallPwaBanner />
           <OfflineBanner />
+          <RetentionWarningBanner onOpenSettings={() => onSelectTab('settings')} />
           <div className="mt-2">{children}</div>
         </main>
       </div>
@@ -227,7 +252,7 @@ export const Layout: React.FC<LayoutProps> = ({ activeTab, onSelectTab, children
         </div>
       </nav>
 
-      {/* Mobile Slide-Up Drawer for All 9 Sections */}
+      {/* Mobile Slide-Up Drawer for All 10 Sections */}
       {moreOpen && (
         <div
           className="no-print fixed inset-0 z-50 flex items-end bg-slate-900/40 lg:hidden"

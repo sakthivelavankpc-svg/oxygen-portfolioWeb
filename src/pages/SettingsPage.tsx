@@ -9,9 +9,13 @@ import {
   LogOut,
   Info,
   Cloud,
+  FileSpreadsheet,
+  HardDrive,
+  AlertTriangle,
 } from 'lucide-react';
 import { useAuth } from '../context/AuthContext';
 import { usePortfolio } from '../context/PortfolioContext';
+import { DataRetentionYears } from '../types';
 import { exportFullBackupJson } from '../lib/csvExport';
 import { ConfirmModal } from '../components/ConfirmModal';
 import { InstallPwaBanner } from '../components/InstallPwaBanner';
@@ -26,20 +30,25 @@ export const SettingsPage: React.FC = () => {
     exitDemoMode,
   } = useAuth();
   const {
+    assetGroups,
     assets,
     banks,
     transactions,
     portfolioSnapshots,
     bankSnapshots,
     settings,
+    storageReport,
     updateSettings,
     loadSampleData,
     clearAllData,
     importBackupJson,
+    purgeOldData,
+    downloadFullExcelBackup,
   } = usePortfolio();
 
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const [confirmClearOpen, setConfirmClearOpen] = useState(false);
+  const [confirmPurgeOpen, setConfirmPurgeOpen] = useState(false);
   const [statusMsg, setStatusMsg] = useState<string | null>(null);
 
   const handleImport = async (e: React.ChangeEvent<HTMLInputElement>) => {
@@ -54,6 +63,21 @@ export const SettingsPage: React.FC = () => {
     } finally {
       e.target.value = '';
     }
+  };
+
+  const handlePurgeNow = async () => {
+    const yrs: 1 | 2 = settings.dataRetentionYears === 1 ? 1 : 2;
+    const res = await purgeOldData(yrs);
+    const total =
+      res.deletedTransactions +
+      res.deletedPortfolioSnapshots +
+      res.deletedBankSnapshots;
+    setConfirmPurgeOpen(false);
+    setStatusMsg(
+      total > 0
+        ? `Cleaned up ${total} old history record(s) older than ${yrs} year(s) (${res.deletedTransactions} transactions, ${res.deletedPortfolioSnapshots} portfolio snapshots, ${res.deletedBankSnapshots} bank snapshots). Your current holdings and balances are untouched.`
+        : `No records older than ${yrs} year(s) were found.`
+    );
   };
 
   return (
@@ -88,6 +112,137 @@ export const SettingsPage: React.FC = () => {
               <button type="button" onClick={() => void signOut()} className="btn-secondary">
                 <LogOut className="h-4 w-4" />
                 Sign Out
+              </button>
+            )}
+          </div>
+        </div>
+      </div>
+
+      {/* Supabase 500 MB Storage Monitor & 1-Year / 2-Year Auto-Cleanup */}
+      <div className="card-surface p-5">
+        <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
+          <h3 className="flex items-center gap-2 text-sm font-bold text-slate-900">
+            <HardDrive className="h-4 w-4 text-blue-700" />
+            Supabase 500 MB Storage &amp; Old Data Auto-Cleanup
+          </h3>
+          <span className="rounded-full bg-blue-50 px-3 py-1 text-xs font-bold text-blue-800">
+            Est. {storageReport.estimatedUsedMb.toFixed(2)} MB / {storageReport.limitMb} MB (
+            {storageReport.usagePercentage.toFixed(1)}%)
+          </span>
+        </div>
+
+        {/* Storage Progress Bar */}
+        <div className="h-2.5 w-full overflow-hidden rounded-full bg-slate-100">
+          <div
+            className={`h-full rounded-full transition-all ${
+              storageReport.usagePercentage >= 75
+                ? 'bg-red-500'
+                : storageReport.usagePercentage >= 50
+                  ? 'bg-amber-500'
+                  : 'bg-blue-600'
+            }`}
+            style={{ width: `${Math.max(2, storageReport.usagePercentage)}%` }}
+          />
+        </div>
+
+        <p className="mt-2 text-xs text-slate-600">
+          Total active rows: <strong>{storageReport.totalRows}</strong> ({transactions.length}{' '}
+          transactions, {portfolioSnapshots.length} portfolio snapshots, {bankSnapshots.length} bank
+          snapshots).
+          {storageReport.oldestRecordDate && (
+            <>
+              {' '}
+              Oldest history record: <strong>{storageReport.oldestRecordDate}</strong>.
+            </>
+          )}
+        </p>
+
+        {/* Retention Period Selector (1 Year / 2 Years / Manual) */}
+        <div className="mt-4 grid gap-3 sm:grid-cols-2">
+          <div className="rounded-xl border border-slate-200 p-3.5">
+            <label className="block text-xs font-bold text-slate-800">
+              Old History Cleanup Period (Warning &amp; Cleanup)
+            </label>
+            <p className="mt-0.5 text-[11px] text-slate-500">
+              Choose when old transactions &amp; snapshots should trigger a warning or auto-delete.
+            </p>
+            <select
+              value={settings.dataRetentionYears}
+              onChange={(e) =>
+                void updateSettings({
+                  dataRetentionYears: Number(e.target.value) as DataRetentionYears,
+                })
+              }
+              className="mt-2 w-full rounded-xl border border-slate-200 bg-white px-3 py-2 text-xs font-semibold text-slate-900 outline-none focus:border-blue-500"
+            >
+              <option value={1}>After 1 Year (Warn &amp; clean data older than 1 year)</option>
+              <option value={2}>After 2 Years (Warn &amp; clean data older than 2 years)</option>
+              <option value={0}>Manual Only (Never auto-delete old data)</option>
+            </select>
+          </div>
+
+          <label className="flex cursor-pointer items-center justify-between rounded-xl border border-slate-200 p-3.5">
+            <div className="pr-3">
+              <p className="text-xs font-bold text-slate-900">Automatically Delete Old Data</p>
+              <p className="mt-0.5 text-[11px] text-slate-500">
+                When enabled, old history beyond{' '}
+                {settings.dataRetentionYears === 0
+                  ? 'your limit'
+                  : `${settings.dataRetentionYears} year(s)`}{' '}
+                is automatically removed on launch. Active Demat Accounts, Asset Categories &amp;
+                Bank Balances are never deleted.
+              </p>
+            </div>
+            <input
+              type="checkbox"
+              disabled={settings.dataRetentionYears === 0}
+              checked={settings.dataRetentionYears !== 0 && settings.autoDeleteOldData}
+              onChange={(e) => void updateSettings({ autoDeleteOldData: e.target.checked })}
+              className="h-5 w-5 shrink-0 accent-blue-700"
+            />
+          </label>
+        </div>
+
+        {/* Warning Box & Manual Cleanup Action */}
+        <div className="mt-3 flex flex-wrap items-center justify-between gap-3 rounded-xl border border-amber-200 bg-amber-50/80 p-3.5 text-xs text-amber-950">
+          <div className="flex items-start gap-2">
+            <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-amber-600" />
+            <div>
+              {storageReport.totalExpiredCount > 0 ? (
+                <p>
+                  <strong>{storageReport.totalExpiredCount} old record(s)</strong> are older than{' '}
+                  {storageReport.retentionYears} year(s) (before {storageReport.cutoffDateIso}).
+                  Download an Excel backup before deleting.
+                </p>
+              ) : (
+                <p>
+                  Your database is clean! No historical records are currently older than{' '}
+                  {settings.dataRetentionYears === 0
+                    ? 'any retention cutoff'
+                    : `${settings.dataRetentionYears} year(s)`}
+                  .
+                </p>
+              )}
+            </div>
+          </div>
+
+          <div className="flex flex-wrap gap-2">
+            <button
+              type="button"
+              onClick={downloadFullExcelBackup}
+              className="inline-flex items-center gap-1.5 rounded-xl bg-emerald-600 px-3 py-2 text-xs font-bold text-white hover:bg-emerald-700"
+            >
+              <FileSpreadsheet className="h-4 w-4" />
+              Excel Backup First
+            </button>
+            {settings.dataRetentionYears !== 0 && storageReport.totalExpiredCount > 0 && (
+              <button
+                type="button"
+                onClick={() => setConfirmPurgeOpen(true)}
+                className="inline-flex items-center gap-1.5 rounded-xl border border-red-200 bg-red-50 px-3 py-2 text-xs font-bold text-red-700 hover:bg-red-100"
+              >
+                <Trash2 className="h-4 w-4" />
+                Clean Up Old Data ({storageReport.totalExpiredCount})
               </button>
             )}
           </div>
@@ -135,7 +290,8 @@ export const SettingsPage: React.FC = () => {
         <h3 className="mb-2 text-sm font-bold text-slate-900">Installable Application (PWA)</h3>
         <p className="mb-3 text-xs text-slate-600">
           Install Oxygen Portfolio on your Android phone, iPhone, iPad, or desktop computer for
-          full-screen standalone access. On iPhone/iPad Safari, tap <strong>Share → Add to Home Screen</strong>.
+          full-screen standalone access. On iPhone/iPad Safari, tap{' '}
+          <strong>Share → Add to Home Screen</strong>.
         </p>
         <InstallPwaBanner compact />
       </div>
@@ -144,16 +300,26 @@ export const SettingsPage: React.FC = () => {
       <div className="card-surface p-5">
         <h3 className="mb-3 flex items-center gap-2 text-sm font-bold text-slate-900">
           <Database className="h-4 w-4 text-blue-700" />
-          Data Backup, Recovery &amp; Sample Data
+          Full Website Backup (Excel &amp; JSON), Recovery &amp; Sample Data
         </h3>
 
         <div className="grid gap-2.5 sm:grid-cols-2">
+          <button
+            type="button"
+            onClick={downloadFullExcelBackup}
+            className="inline-flex items-center justify-center gap-2 rounded-xl bg-emerald-600 px-4 py-2.5 text-sm font-bold text-white shadow-sm transition hover:bg-emerald-700"
+          >
+            <FileSpreadsheet className="h-4 w-4" />
+            Download Full Excel Backup (.xlsx)
+          </button>
+
           <button
             type="button"
             onClick={() =>
               exportFullBackupJson({
                 exportedAt: new Date().toISOString(),
                 app: 'Oxygen Portfolio',
+                assetGroups,
                 assets,
                 banks,
                 transactions,
@@ -199,7 +365,7 @@ export const SettingsPage: React.FC = () => {
           <button
             type="button"
             onClick={() => setConfirmClearOpen(true)}
-            className="inline-flex items-center justify-center gap-2 rounded-xl border border-red-200 bg-red-50 px-4 py-2.5 text-sm font-semibold text-red-700 hover:bg-red-100"
+            className="inline-flex items-center justify-center gap-2 rounded-xl border border-red-200 bg-red-50 px-4 py-2.5 text-sm font-semibold text-red-700 hover:bg-red-100 sm:col-span-2"
           >
             <Trash2 className="h-4 w-4" />
             Remove All / Clear Sample Data
@@ -217,14 +383,13 @@ export const SettingsPage: React.FC = () => {
           <li>
             <strong>Supabase Free Tier:</strong> Includes 500 MB PostgreSQL storage, 50,000 monthly
             active users, and Row Level Security. Free projects pause after 7 days of zero database
-            activity (one click in the Supabase dashboard resumes them). Automated daily backups
-            require a paid Supabase plan, so download a monthly JSON/CSV backup above.
+            activity (one click in the Supabase dashboard resumes them). Use the 1-click{' '}
+            <strong>Excel Backup (.xlsx)</strong> button anytime to keep a full offline copy.
           </li>
           <li>
             <strong>GitHub Free Account &amp; Pages:</strong> Source code stays safely inside your
-            repository with automated GitHub Actions builds. Note that GitHub Pages on a Free
-            account requires either a public repository or GitHub Pro for private-repo Pages hosting
-            — never store passwords or Supabase service-role keys in the repository.
+            repository with automated GitHub Actions builds — never store passwords or Supabase
+            service-role keys in the repository.
           </li>
           <li>
             <strong>Security:</strong>{' '}
@@ -237,15 +402,26 @@ export const SettingsPage: React.FC = () => {
       </div>
 
       <ConfirmModal
+        open={confirmPurgeOpen}
+        title={`Delete Old History Older Than ${settings.dataRetentionYears === 1 ? '1 Year' : '2 Years'}?`}
+        message={`This will remove ${storageReport.totalExpiredCount} old transaction/snapshot record(s) dated before ${storageReport.cutoffDateIso ?? ''} to keep your 500 MB Supabase database light. Your current Demat Accounts, Asset Categories, and Bank Balances will NOT be affected. Have you downloaded an Excel backup first?`}
+        confirmLabel="Yes, Delete Old History"
+        onCancel={() => setConfirmPurgeOpen(false)}
+        onConfirm={() => void handlePurgeNow()}
+      />
+
+      <ConfirmModal
         open={confirmClearOpen}
         title="Remove All Portfolio & Bank Data?"
-        message="This will permanently clear all asset categories, bank accounts, transactions, and snapshots from your active workspace. Download a JSON backup first if you want to keep a copy."
+        message="This will permanently clear all asset categories, bank accounts, transactions, and snapshots from your active workspace. Download an Excel or JSON backup first if you want to keep a copy."
         confirmLabel="Yes, Clear All Data"
         onCancel={() => setConfirmClearOpen(false)}
         onConfirm={async () => {
           await clearAllData();
           setConfirmClearOpen(false);
-          setStatusMsg('All data has been cleared. You can now add your own real accounts and assets.');
+          setStatusMsg(
+            'All data has been cleared. You can now add your own real accounts and assets.'
+          );
         }}
       />
     </div>
