@@ -8,6 +8,7 @@ import {
   FileSpreadsheet,
   CheckCircle2,
   ShieldCheck,
+  ShieldPlus,
   PlusCircle,
 } from 'lucide-react';
 import {
@@ -31,11 +32,19 @@ import { exportInvestmentPlanExcel } from '../lib/excelBackup';
 const QUICK_AMOUNTS = [10000, 25000, 50000, 100000];
 
 export const InvestPage: React.FC = () => {
-  const { summary, settings, banks, recordAssetTransaction } = usePortfolio();
+  const {
+    summary,
+    settings,
+    banks,
+    recordAssetTransaction,
+    recordBankDepositOrWithdrawal,
+  } = usePortfolio();
   const [amountInput, setAmountInput] = useState<string>('50000');
   const [mode, setMode] = useState<InvestmentSplitMode>('target_split');
+  const [includeOxygen, setIncludeOxygen] = useState<boolean>(true);
   const [expandedGroups, setExpandedGroups] = useState<Record<string, boolean>>({});
   const [selectedBankId, setSelectedBankId] = useState<string>('');
+  const [oxygenBankId, setOxygenBankId] = useState<string>('');
   const [recordingId, setRecordingId] = useState<string | null>(null);
   const [recordedToast, setRecordedToast] = useState<string | null>(null);
 
@@ -45,24 +54,34 @@ export const InvestPage: React.FC = () => {
   }, [amountInput]);
 
   const plan = useMemo(
-    () => calculateNewInvestmentPlan(summary, parsedAmount, mode),
-    [summary, parsedAmount, mode]
+    () => calculateNewInvestmentPlan(summary, parsedAmount, mode, includeOxygen),
+    [summary, parsedAmount, mode, includeOxygen]
   );
 
   const toggleGroup = (groupId: string) => {
     setExpandedGroups((prev) => ({ ...prev, [groupId]: !prev[groupId] }));
   };
 
-  const chartData = useMemo(
-    () =>
-      plan.categories.map((c) => ({
+  const chartData = useMemo(() => {
+    const items: { name: string; amount: number; splitPct: number; color: string }[] = [];
+    if (plan.oxygenAllocation) {
+      items.push({
+        name: 'OXYGEN',
+        amount: plan.oxygenAllocation.allocatedAmount,
+        splitPct: plan.oxygenAllocation.splitPercentage,
+        color: '#0891B2',
+      });
+    }
+    for (const c of plan.categories) {
+      items.push({
         name: c.name,
         amount: c.allocatedAmount,
         splitPct: c.splitPercentage,
         color: c.colorHex,
-      })),
-    [plan]
-  );
+      });
+    }
+    return items;
+  }, [plan]);
 
   const handleQuickRecordBuy = async (
     assetId: string,
@@ -90,6 +109,29 @@ export const InvestPage: React.FC = () => {
     }
   };
 
+  const handleRecordOxygenDeposit = async (amount: number) => {
+    const targetBankId = oxygenBankId || summary.banks[0]?.id;
+    if (!targetBankId || amount <= 0) return;
+    const bankName =
+      summary.banks.find((b) => b.id === targetBankId)?.displayName ?? 'Bank Account';
+    setRecordingId('oxygen-deposit');
+    setRecordedToast(null);
+    try {
+      await recordBankDepositOrWithdrawal({
+        bankAccountId: targetBankId,
+        type: 'BANK_DEPOSIT',
+        amount,
+        date: new Date().toISOString().slice(0, 10),
+        description: 'Monthly Oxygen Emergency Reserve Allocation',
+      });
+      setRecordedToast(
+        `Deposited ${formatINR(amount, settings.showPaise)} to ${bankName} for your Oxygen Emergency Reserve.`
+      );
+    } finally {
+      setRecordingId(null);
+    }
+  };
+
   return (
     <div className="space-y-5">
       {recordedToast && (
@@ -111,12 +153,13 @@ export const InvestPage: React.FC = () => {
               How much are you investing this month?
             </h2>
             <p className="mt-1 text-xs text-blue-100 sm:text-sm">
-              Enter your new monthly investment amount to automatically split across EQUITY,
-              REIT, BOND, GOLD, US &amp; custom categories.
+              Enter your new monthly amount to automatically split across{' '}
+              <strong>Oxygen Reserve</strong> + <strong>EQUITY, REIT, BOND, GOLD, US</strong> &amp;
+              custom categories.
             </p>
           </div>
 
-          {parsedAmount > 0 && plan.categories.length > 0 && (
+          {parsedAmount > 0 && (plan.categories.length > 0 || plan.oxygenAllocation) && (
             <button
               type="button"
               onClick={() => exportInvestmentPlanExcel(plan)}
@@ -207,7 +250,7 @@ export const InvestPage: React.FC = () => {
                     mode === 'target_split' ? 'text-slate-600' : 'text-blue-100'
                   }`}
                 >
-                  Splits your new money directly by each category&apos;s Target Allocation %.
+                  Reserves Oxygen % (from Oxygen tab) and splits the rest by your Target %.
                 </p>
               </button>
 
@@ -233,10 +276,25 @@ export const InvestPage: React.FC = () => {
                     mode === 'smart_rebalance' ? 'text-slate-600' : 'text-blue-100'
                   }`}
                 >
-                  Directs new money into underweight categories first — rebalance without selling!
+                  Prioritizes underweight Oxygen &amp; asset categories first — without selling!
                 </p>
               </button>
             </div>
+
+            {/* Include Oxygen Split Toggle */}
+            <label className="mt-2.5 flex cursor-pointer items-center justify-between rounded-xl bg-white/10 px-3.5 py-2 text-xs font-semibold text-white">
+              <span className="flex items-center gap-1.5">
+                <ShieldPlus className="h-4 w-4 text-cyan-300" />
+                Include Oxygen Reserve Split (Target {summary.oxygenTargetNetWorthPercent.toFixed(1)}%
+                of Net Worth)
+              </span>
+              <input
+                type="checkbox"
+                checked={includeOxygen}
+                onChange={(e) => setIncludeOxygen(e.target.checked)}
+                className="h-4 w-4 accent-cyan-400"
+              />
+            </label>
           </div>
         </div>
 
@@ -249,22 +307,25 @@ export const InvestPage: React.FC = () => {
             </p>
           </div>
           <div>
-            <p className="text-[11px] text-blue-100">New Investment</p>
+            <p className="text-[11px] text-blue-100">To Investments</p>
             <p className="text-base font-extrabold text-yellow-300">
-              +{formatINR(plan.investmentAmount, settings.showPaise)}
+              +
+              {formatINR(
+                plan.investmentAmount - (plan.oxygenAllocation?.allocatedAmount ?? 0),
+                settings.showPaise
+              )}
+            </p>
+          </div>
+          <div>
+            <p className="text-[11px] text-blue-100">To Oxygen Reserve</p>
+            <p className="text-base font-extrabold text-cyan-300">
+              +{formatINR(plan.oxygenAllocation?.allocatedAmount ?? 0, settings.showPaise)}
             </p>
           </div>
           <div>
             <p className="text-[11px] text-blue-100">Projected Portfolio</p>
             <p className="text-base font-extrabold text-emerald-300">
               {formatINR(plan.projectedPortfolioValue, settings.showPaise)}
-            </p>
-          </div>
-          <div>
-            <p className="text-[11px] text-blue-100">Oxygen Emergency Cash</p>
-            <p className="text-base font-extrabold text-white">
-              {formatINR(summary.totalOxygenReserve, settings.showPaise)}{' '}
-              <span className="text-[10px] font-medium text-blue-200">(Protected)</span>
             </p>
           </div>
         </div>
@@ -312,12 +373,12 @@ export const InvestPage: React.FC = () => {
           <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
             <div>
               <h3 className="text-sm font-bold text-slate-900">
-                New Investment Split Across Asset Categories
+                New Monthly Split Across Oxygen &amp; Asset Categories
               </h3>
               <p className="text-xs text-slate-500">
                 {mode === 'smart_rebalance'
-                  ? 'Smart Rebalance prioritizes underweight categories so your portfolio moves closer to Target %.'
-                  : 'Pure Portfolio Split % allocates your new amount exactly according to your Target %.'}
+                  ? 'Smart Rebalance prioritizes underweight Oxygen & asset categories so your overall plan moves toward target.'
+                  : 'Allocates Oxygen based on your Oxygen tab target % and splits the remaining investment money across your asset categories.'}
               </p>
             </div>
             <span className="rounded-full bg-blue-50 px-3 py-1 text-xs font-bold text-blue-700">
@@ -336,7 +397,7 @@ export const InvestPage: React.FC = () => {
                 <Tooltip
                   formatter={(value: number) => [
                     formatINR(value, settings.showPaise),
-                    'Invest Amount',
+                    'Allocated Amount',
                   ]}
                 />
                 <Bar dataKey="amount" radius={[8, 8, 0, 0]}>
@@ -350,12 +411,103 @@ export const InvestPage: React.FC = () => {
         </div>
       )}
 
-      {/* Category-by-Category Split Table & Expandable Demat Account Breakdown */}
+      {/* Recommended Investment Split List (Oxygen Money + Asset Categories) */}
       <div className="space-y-3">
         <h3 className="text-sm font-bold text-slate-900">
-          Recommended Investment Split ({plan.categories.length} Categories)
+          Recommended Investment Split (
+          {plan.oxygenAllocation ? `Oxygen + ${plan.categories.length}` : plan.categories.length}{' '}
+          Buckets)
         </h3>
 
+        {/* Dedicated Oxygen Emergency Reserve Split Card */}
+        {plan.oxygenAllocation && (
+          <div className="card-surface overflow-hidden border-2 border-cyan-200 bg-cyan-50/30">
+            <div className="flex flex-wrap items-center justify-between gap-3 p-4 sm:p-5">
+              <div className="flex min-w-[200px] items-center gap-3">
+                <span className="h-10 w-2 rounded-full bg-cyan-600" />
+                <div>
+                  <div className="flex flex-wrap items-center gap-2">
+                    <h4 className="flex items-center gap-1.5 text-base font-extrabold text-cyan-950">
+                      <ShieldPlus className="h-4 w-4 text-cyan-600" />
+                      OXYGEN MONEY
+                    </h4>
+                    <span className="rounded-full bg-cyan-100 px-2 py-0.5 text-[11px] font-bold text-cyan-900">
+                      Target {plan.oxygenAllocation.targetNetWorthPercentage.toFixed(1)}% of Net Worth
+                    </span>
+                    <span className="rounded-full bg-white px-2 py-0.5 text-[10px] font-semibold text-cyan-800 ring-1 ring-cyan-200">
+                      Emergency Cash (Bank)
+                    </span>
+                  </div>
+                  <p className="mt-0.5 text-xs text-slate-600">
+                    Now: {formatINR(plan.oxygenAllocation.currentOxygenReserve, settings.showPaise)}{' '}
+                    ({plan.oxygenAllocation.currentNetWorthPercentage.toFixed(2)}% of NW) → After:{' '}
+                    <strong className="text-cyan-950">
+                      {formatINR(plan.oxygenAllocation.projectedOxygenReserve, settings.showPaise)} (
+                      {plan.oxygenAllocation.projectedNetWorthPercentage.toFixed(2)}% of NW)
+                    </strong>
+                  </p>
+                  {plan.oxygenAllocation.shortfallBefore > 0 ? (
+                    <p className="mt-0.5 text-[11px] font-semibold text-amber-700">
+                      Remaining Shortfall to Target:{' '}
+                      {formatINR(plan.oxygenAllocation.shortfallBefore, settings.showPaise)}
+                    </p>
+                  ) : (
+                    <p className="mt-0.5 text-[11px] font-semibold text-emerald-700">
+                      Oxygen Target is already 100% funded — ₹0 needed this month.
+                    </p>
+                  )}
+                </div>
+              </div>
+
+              <div className="flex flex-wrap items-center gap-3">
+                <div className="rounded-2xl bg-cyan-100 px-4 py-2 text-right ring-1 ring-cyan-200">
+                  <p className="text-[10px] font-bold uppercase tracking-wide text-cyan-800">
+                    Reserve ({formatPercent(plan.oxygenAllocation.splitPercentage)})
+                  </p>
+                  <p className="text-lg font-extrabold text-cyan-950">
+                    {formatINR(plan.oxygenAllocation.allocatedAmount, settings.showPaise)}
+                  </p>
+                </div>
+
+                {summary.banks.length > 0 && plan.oxygenAllocation.allocatedAmount > 0 && (
+                  <div className="flex flex-wrap items-center gap-2">
+                    <select
+                      value={oxygenBankId || summary.banks[0]?.id || ''}
+                      onChange={(e) => setOxygenBankId(e.target.value)}
+                      className="rounded-xl border border-cyan-200 bg-white px-2.5 py-2 text-xs font-semibold text-slate-800 outline-none focus:border-cyan-500"
+                    >
+                      {summary.banks.map((b) => (
+                        <option key={b.id} value={b.id}>
+                          {b.displayName}
+                        </option>
+                      ))}
+                    </select>
+                    <button
+                      type="button"
+                      disabled={recordingId === 'oxygen-deposit'}
+                      onClick={() =>
+                        void handleRecordOxygenDeposit(plan.oxygenAllocation!.allocatedAmount)
+                      }
+                      className="inline-flex items-center gap-1 rounded-xl bg-cyan-700 px-3 py-2 text-xs font-bold text-white shadow-sm hover:bg-cyan-800 disabled:opacity-50"
+                    >
+                      <PlusCircle className="h-3.5 w-3.5" />
+                      {recordingId === 'oxygen-deposit' ? 'Saving...' : 'Deposit to Bank'}
+                    </button>
+                  </div>
+                )}
+              </div>
+            </div>
+
+            <div className="h-1.5 w-full bg-cyan-100">
+              <div
+                className="h-full bg-cyan-600 transition-all duration-300"
+                style={{ width: `${Math.min(100, plan.oxygenAllocation.splitPercentage)}%` }}
+              />
+            </div>
+          </div>
+        )}
+
+        {/* Asset Category Split Cards */}
         {plan.categories.length === 0 ? (
           <div className="card-surface p-6 text-center text-sm text-slate-500">
             No Asset Categories found yet. Go to <strong>Asset Management</strong> to add EQUITY,

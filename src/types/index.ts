@@ -118,11 +118,25 @@ export interface CategoryInvestmentAllocation {
   dematSplits: DematInvestmentAllocation[];
 }
 
+export interface OxygenInvestmentAllocation {
+  currentOxygenReserve: number;
+  currentNetWorthPercentage: number;
+  targetOxygenAmount: number;
+  targetNetWorthPercentage: number;
+  shortfallBefore: number;
+  splitPercentage: number; // % of THIS month's new money going to Oxygen
+  allocatedAmount: number; // Exact INR to add to Oxygen Reserve
+  projectedOxygenReserve: number;
+  projectedNetWorthPercentage: number;
+}
+
 export interface NewInvestmentPlan {
   investmentAmount: number;
   mode: InvestmentSplitMode;
+  includeOxygen: boolean;
   currentPortfolioValue: number;
   projectedPortfolioValue: number;
+  oxygenAllocation: OxygenInvestmentAllocation | null;
   categories: CategoryInvestmentAllocation[];
 }
 

@@ -207,17 +207,33 @@ export function exportInvestmentPlanExcel(plan: NewInvestmentPlan): void {
   const wb = XLSX.utils.book_new();
   const today = new Date().toISOString().slice(0, 10);
 
-  const catRows = plan.categories.map((c) => ({
-    'Asset Category': c.name,
-    'Strategy Mode': plan.mode === 'smart_rebalance' ? 'Smart Rebalance' : 'Target Split %',
-    'Current Value (INR)': c.currentNetValue,
-    'Current %': c.currentPercentage,
-    'Target %': c.targetPercentage,
-    'New Investment Split %': c.splitPercentage,
-    'Amount to Invest (INR)': c.allocatedAmount,
-    'Projected Value (INR)': c.projectedValue,
-    'Projected %': c.projectedPercentage,
-  }));
+  const catRows: Record<string, unknown>[] = [];
+  if (plan.oxygenAllocation) {
+    catRows.push({
+      'Asset Category': 'OXYGEN RESERVE (Emergency Cash)',
+      'Strategy Mode': plan.mode === 'smart_rebalance' ? 'Smart Rebalance' : 'Target Split %',
+      'Current Value (INR)': plan.oxygenAllocation.currentOxygenReserve,
+      'Current %': plan.oxygenAllocation.currentNetWorthPercentage,
+      'Target %': plan.oxygenAllocation.targetNetWorthPercentage,
+      'New Investment Split %': plan.oxygenAllocation.splitPercentage,
+      'Amount to Invest (INR)': plan.oxygenAllocation.allocatedAmount,
+      'Projected Value (INR)': plan.oxygenAllocation.projectedOxygenReserve,
+      'Projected %': plan.oxygenAllocation.projectedNetWorthPercentage,
+    });
+  }
+  for (const c of plan.categories) {
+    catRows.push({
+      'Asset Category': c.name,
+      'Strategy Mode': plan.mode === 'smart_rebalance' ? 'Smart Rebalance' : 'Target Split %',
+      'Current Value (INR)': c.currentNetValue,
+      'Current %': c.currentPercentage,
+      'Target %': c.targetPercentage,
+      'New Investment Split %': c.splitPercentage,
+      'Amount to Invest (INR)': c.allocatedAmount,
+      'Projected Value (INR)': c.projectedValue,
+      'Projected %': c.projectedPercentage,
+    });
+  }
   appendSheet(wb, 'Category Invest Split', catRows);
 
   const dematRows: Record<string, unknown>[] = [];

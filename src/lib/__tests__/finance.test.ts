@@ -349,7 +349,7 @@ describe('New Monthly Investment Split & Retention Analysis', () => {
     ];
 
     const summary = calculatePortfolioSummary(assets, [], groups);
-    const targetPlan = calculateNewInvestmentPlan(summary, 100000, 'target_split');
+    const targetPlan = calculateNewInvestmentPlan(summary, 100000, 'target_split', false);
     expect(targetPlan.categories.find((c) => c.name === 'EQUITY')?.allocatedAmount).toBe(40000);
     expect(targetPlan.categories.find((c) => c.name === 'REIT')?.allocatedAmount).toBe(10000);
     expect(targetPlan.categories.find((c) => c.name === 'BOND')?.allocatedAmount).toBe(25000);
@@ -362,7 +362,7 @@ describe('New Monthly Investment Split & Retention Analysis', () => {
     expect(eqSplits[1]?.allocatedAmount).toBe(16000);
 
     // Smart rebalance should direct new money to underweight BOND/GOLD/US first
-    const smartPlan = calculateNewInvestmentPlan(summary, 100000, 'smart_rebalance');
+    const smartPlan = calculateNewInvestmentPlan(summary, 100000, 'smart_rebalance', false);
     const smartSum = smartPlan.categories.reduce((s, c) => s + c.allocatedAmount, 0);
     expect(smartSum).toBe(100000);
     expect(smartPlan.categories.find((c) => c.name === 'BOND')?.allocatedAmount).toBeGreaterThan(0);
@@ -452,5 +452,68 @@ describe('Net Worth Oxygen Target & Per-Bank Amount/Percent Allocation', () => {
     expect(s2.oxygenTargetAmount).toBe(180000);
     expect(s2.oxygenTargetNetWorthPercent).toBe(6);
     expect(s2.oxygenGapAmount).toBe(20000);
+  });
+});
+
+
+describe('New Investment Split Including Oxygen Money (from Oxygen Tab)', () => {
+  it('splits new monthly money across Oxygen Reserve and EQUITY/REIT/BOND/GOLD/US', () => {
+    const groups = [
+      { id: 'g-eq', portfolioId: 'p1', name: 'EQUITY', colorHex: '#4F86F7', targetPercentage: 18, deductFromParent: false, sortOrder: 1, updatedAt: '' },
+      { id: 'g-reit', portfolioId: 'p1', name: 'REIT', colorHex: '#B589F6', targetPercentage: 6, parentGroupId: 'g-eq', deductFromParent: true, sortOrder: 2, updatedAt: '' },
+      { id: 'g-bond', portfolioId: 'p1', name: 'BOND', colorHex: '#F2B452', targetPercentage: 50, deductFromParent: false, sortOrder: 3, updatedAt: '' },
+      { id: 'g-gold', portfolioId: 'p1', name: 'GOLD', colorHex: '#EAB308', targetPercentage: 8, deductFromParent: false, sortOrder: 4, updatedAt: '' },
+      { id: 'g-us', portfolioId: 'p1', name: 'US', colorHex: '#14B8A6', targetPercentage: 18, deductFromParent: false, sortOrder: 5, updatedAt: '' },
+    ];
+    const assets = [
+      { id: 'a1', portfolioId: 'p1', assetGroupId: 'g-eq', name: 'EQUITY TOTAL', colorHex: '#4F86F7', targetPercentage: 100, investedAmount: 1800000, currentValue: 1840769, sortOrder: 1, updatedAt: '' },
+      { id: 'a2', portfolioId: 'p1', assetGroupId: 'g-reit', name: 'PGINVIT', colorHex: '#B589F6', targetPercentage: 100, investedAmount: 610900, currentValue: 574294.2, sortOrder: 2, updatedAt: '' },
+      { id: 'a3', portfolioId: 'p1', assetGroupId: 'g-bond', name: 'BOND TOTAL', colorHex: '#F2B452', targetPercentage: 100, investedAmount: 566080.87, currentValue: 566080.87, sortOrder: 3, updatedAt: '' },
+      { id: 'a4', portfolioId: 'p1', assetGroupId: 'g-us', name: 'KS IND MONEY US', colorHex: '#14B8A6', targetPercentage: 100, investedAmount: 41713, currentValue: 38827, sortOrder: 4, updatedAt: '' },
+    ];
+    const banks = [
+      {
+        id: 'b1',
+        bankName: 'SBI',
+        displayName: 'Primary Bank',
+        accountIdentifier: '1234',
+        openingBalance: 28513,
+        currentBalance: 28513,
+        oxygenReservePercentage: 78.87,
+        oxygenMode: 'amount' as const,
+        oxygenFixedAmount: 22488.5,
+        isActive: true,
+        updatedAt: '',
+      },
+    ];
+
+    const summary = calculatePortfolioSummary(assets, banks, groups, {
+      mode: 'percent',
+      targetPercent: 20,
+      targetAmount: 0,
+    });
+
+    // ₹50,000 new money with 20% Oxygen target -> ₹10,000 Oxygen + ₹40,000 across 5 categories
+    const plan = calculateNewInvestmentPlan(summary, 50000, 'target_split', true);
+    expect(plan.oxygenAllocation?.allocatedAmount).toBe(10000);
+    expect(plan.oxygenAllocation?.splitPercentage).toBe(20);
+    expect(plan.categories.find((c) => c.name === 'EQUITY')?.allocatedAmount).toBe(7200);
+    expect(plan.categories.find((c) => c.name === 'REIT')?.allocatedAmount).toBe(2400);
+    expect(plan.categories.find((c) => c.name === 'BOND')?.allocatedAmount).toBe(20000);
+    expect(plan.categories.find((c) => c.name === 'GOLD')?.allocatedAmount).toBe(3200);
+    expect(plan.categories.find((c) => c.name === 'US')?.allocatedAmount).toBe(7200);
+
+    const totalSum =
+      (plan.oxygenAllocation?.allocatedAmount ?? 0) +
+      plan.categories.reduce((s, c) => s + c.allocatedAmount, 0);
+    expect(totalSum).toBe(50000);
+
+    // Smart Rebalance mode also sums to exact ₹50,000 and allocates heavily to underweight Oxygen
+    const smart = calculateNewInvestmentPlan(summary, 50000, 'smart_rebalance', true);
+    const smartSum =
+      (smart.oxygenAllocation?.allocatedAmount ?? 0) +
+      smart.categories.reduce((s, c) => s + c.allocatedAmount, 0);
+    expect(smartSum).toBe(50000);
+    expect(smart.oxygenAllocation?.allocatedAmount).toBeGreaterThan(10000);
   });
 });

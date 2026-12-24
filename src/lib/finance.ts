@@ -12,6 +12,7 @@ import {
   InvestmentSplitMode,
   NewInvestmentPlan,
   OxygenAllocationMode,
+  OxygenInvestmentAllocation,
   PortfolioSnapshot,
   PortfolioSummary,
   SnapshotGrowthPoint,
@@ -648,40 +649,134 @@ function distributePaiseByWeights(totalPaise: number, weights: number[]): number
 export function calculateNewInvestmentPlan(
   summary: PortfolioSummary,
   newInvestmentAmount: number,
-  mode: InvestmentSplitMode = 'target_split'
+  mode: InvestmentSplitMode = 'target_split',
+  includeOxygen = true
 ): NewInvestmentPlan {
   const safeAmountPaise = Math.max(0, toPaise(newInvestmentAmount));
   const currentTotalPaise = toPaise(summary.totalCurrentValue);
-  const projectedTotalPaise = currentTotalPaise + safeAmountPaise;
+  const currentNetWorthPaise = toPaise(summary.combinedNetWorth);
+  const projectedNetWorthPaise = currentNetWorthPaise + safeAmountPaise;
+  const currentOxygenPaise = toPaise(summary.totalOxygenReserve);
+  const targetOxygenNowPaise = toPaise(summary.oxygenTargetAmount);
+  const oxygenTargetNwPct = Math.min(100, Math.max(0, round2(summary.oxygenTargetNetWorthPercent)));
   const groups = summary.assetGroups;
 
-  if (groups.length === 0) {
+  const shouldIncludeOxygen =
+    includeOxygen && (targetOxygenNowPaise > 0 || oxygenTargetNwPct > 0);
+
+  if (groups.length === 0 && !shouldIncludeOxygen) {
     return {
       investmentAmount: fromPaise(safeAmountPaise),
       mode,
+      includeOxygen: shouldIncludeOxygen,
       currentPortfolioValue: summary.totalCurrentValue,
-      projectedPortfolioValue: fromPaise(projectedTotalPaise),
+      projectedPortfolioValue: fromPaise(currentTotalPaise + safeAmountPaise),
+      oxygenAllocation: null,
       categories: [],
     };
   }
 
-  let weights: number[];
-  if (mode === 'smart_rebalance' && safeAmountPaise > 0) {
-    const shortfalls = groups.map((g) => {
-      const targetProjectedPaise = Math.round((projectedTotalPaise * round2(g.targetPercentage)) / 100);
-      const currentNetPaise = toPaise(g.netCurrentValue);
-      return Math.max(0, targetProjectedPaise - currentNetPaise);
-    });
-    const totalShortfall = shortfalls.reduce((s, v) => s + v, 0);
-    weights =
-      totalShortfall > 0
-        ? shortfalls
-        : groups.map((g) => Math.max(0, round2(g.targetPercentage)));
-  } else {
-    weights = groups.map((g) => Math.max(0, round2(g.targetPercentage)));
+  let allocatedOxygenPaise = 0;
+  let allocatedGroupPaise: number[] = groups.map(() => 0);
+
+  if (safeAmountPaise > 0) {
+    if (shouldIncludeOxygen) {
+      if (mode === 'smart_rebalance') {
+        // Compute projected Net Worth targets for Oxygen AND each investment category
+        const projectedTargetOxygenPaise =
+          oxygenTargetNwPct > 0
+            ? Math.max(
+                targetOxygenNowPaise,
+                Math.round((projectedNetWorthPaise * oxygenTargetNwPct) / 100)
+              )
+            : targetOxygenNowPaise;
+        const oxygenShortfall = Math.max(0, projectedTargetOxygenPaise - currentOxygenPaise);
+        const targetInvestmentPoolPaise = Math.max(
+          0,
+          projectedNetWorthPaise - projectedTargetOxygenPaise
+        );
+        const catShortfalls = groups.map((g) => {
+          const catTarget = Math.round(
+            (targetInvestmentPoolPaise * round2(g.targetPercentage)) / 100
+          );
+          return Math.max(0, catTarget - toPaise(g.netCurrentValue));
+        });
+        const allShortfalls = [oxygenShortfall, ...catShortfalls];
+        const totalShortfall = allShortfalls.reduce((s, v) => s + v, 0);
+
+        if (totalShortfall > 0) {
+          const dist = distributePaiseByWeights(safeAmountPaise, allShortfalls);
+          allocatedOxygenPaise = dist[0] ?? 0;
+          allocatedGroupPaise = dist.slice(1);
+        } else {
+          // Everything already at target -> fall back to pure split
+          const oxSharePaise = Math.round((safeAmountPaise * oxygenTargetNwPct) / 100);
+          allocatedOxygenPaise = oxSharePaise;
+          const remainingForCats = Math.max(0, safeAmountPaise - allocatedOxygenPaise);
+          const catWeights = groups.map((g) => Math.max(0, round2(g.targetPercentage)));
+          allocatedGroupPaise = distributePaiseByWeights(remainingForCats, catWeights);
+        }
+      } else {
+        // Target Split % mode:
+        // Allocate Oxygen's Net Worth Target % (capped at remaining shortfall so Oxygen is not over-funded)
+        const projectedTargetOxygenPaise =
+          oxygenTargetNwPct > 0
+            ? Math.max(
+                targetOxygenNowPaise,
+                Math.round((projectedNetWorthPaise * oxygenTargetNwPct) / 100)
+              )
+            : targetOxygenNowPaise;
+        const remainingShortfall = Math.max(0, projectedTargetOxygenPaise - currentOxygenPaise);
+        const rawOxPaise = Math.round((safeAmountPaise * oxygenTargetNwPct) / 100);
+        allocatedOxygenPaise = remainingShortfall > 0 ? Math.min(rawOxPaise, remainingShortfall) : 0;
+
+        const remainingForCats = Math.max(0, safeAmountPaise - allocatedOxygenPaise);
+        const catWeights = groups.map((g) => Math.max(0, round2(g.targetPercentage)));
+        allocatedGroupPaise = distributePaiseByWeights(remainingForCats, catWeights);
+      }
+    } else {
+      // Investment-only mode (Oxygen toggle OFF)
+      let weights: number[];
+      if (mode === 'smart_rebalance') {
+        const projectedPortfolioOnlyPaise = currentTotalPaise + safeAmountPaise;
+        const shortfalls = groups.map((g) => {
+          const targetProjectedPaise = Math.round(
+            (projectedPortfolioOnlyPaise * round2(g.targetPercentage)) / 100
+          );
+          return Math.max(0, targetProjectedPaise - toPaise(g.netCurrentValue));
+        });
+        const totalShortfall = shortfalls.reduce((s, v) => s + v, 0);
+        weights =
+          totalShortfall > 0
+            ? shortfalls
+            : groups.map((g) => Math.max(0, round2(g.targetPercentage)));
+      } else {
+        weights = groups.map((g) => Math.max(0, round2(g.targetPercentage)));
+      }
+      allocatedGroupPaise = distributePaiseByWeights(safeAmountPaise, weights);
+    }
   }
 
-  const allocatedGroupPaise = distributePaiseByWeights(safeAmountPaise, weights);
+  const totalInvestmentAllocPaise = allocatedGroupPaise.reduce((s, v) => s + v, 0);
+  const projectedPortfolioPaise = currentTotalPaise + totalInvestmentAllocPaise;
+
+  const oxygenAllocation: OxygenInvestmentAllocation | null = shouldIncludeOxygen
+    ? {
+        currentOxygenReserve: summary.totalOxygenReserve,
+        currentNetWorthPercentage: summary.oxygenActualNetWorthPercent,
+        targetOxygenAmount: summary.oxygenTargetAmount,
+        targetNetWorthPercentage: oxygenTargetNwPct,
+        shortfallBefore: fromPaise(Math.max(0, targetOxygenNowPaise - currentOxygenPaise)),
+        splitPercentage:
+          safeAmountPaise > 0 ? round2((allocatedOxygenPaise / safeAmountPaise) * 100) : 0,
+        allocatedAmount: fromPaise(allocatedOxygenPaise),
+        projectedOxygenReserve: fromPaise(currentOxygenPaise + allocatedOxygenPaise),
+        projectedNetWorthPercentage:
+          projectedNetWorthPaise > 0
+            ? round2(((currentOxygenPaise + allocatedOxygenPaise) / projectedNetWorthPaise) * 100)
+            : 0,
+      }
+    : null;
 
   const categories: CategoryInvestmentAllocation[] = groups.map((g, idx) => {
     const allocPaise = allocatedGroupPaise[idx] ?? 0;
@@ -689,7 +784,9 @@ export function calculateNewInvestmentPlan(
     const projectedNetPaise = currentNetPaise + allocPaise;
     const splitPct = safeAmountPaise > 0 ? round2((allocPaise / safeAmountPaise) * 100) : 0;
     const projectedPct =
-      projectedTotalPaise > 0 ? round2((projectedNetPaise / projectedTotalPaise) * 100) : 0;
+      projectedPortfolioPaise > 0
+        ? round2((projectedNetPaise / projectedPortfolioPaise) * 100)
+        : 0;
 
     // Split this category's new investment across its Demat Accounts
     const accounts = g.accounts;
@@ -732,8 +829,10 @@ export function calculateNewInvestmentPlan(
   return {
     investmentAmount: fromPaise(safeAmountPaise),
     mode,
+    includeOxygen: shouldIncludeOxygen,
     currentPortfolioValue: summary.totalCurrentValue,
-    projectedPortfolioValue: fromPaise(projectedTotalPaise),
+    projectedPortfolioValue: fromPaise(projectedPortfolioPaise),
+    oxygenAllocation,
     categories,
   };
 }
