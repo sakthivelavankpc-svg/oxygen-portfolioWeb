@@ -1,7 +1,9 @@
 import {
   AssetCategory,
+  AssetGroup,
   BankAccount,
   BankBalanceSnapshot,
+  ComputedAssetGroupMetrics,
   ComputedAssetMetrics,
   ComputedBankMetrics,
   PortfolioSnapshot,
@@ -9,10 +11,6 @@ import {
   SnapshotGrowthPoint,
 } from '../types';
 
-/**
- * Exact fixed-point integer paise helpers to prevent IEEE-754 floating-point drift.
- * 1 Rupee = 100 Paise.
- */
 export function toPaise(rupees: number): number {
   if (!Number.isFinite(rupees)) return 0;
   return Math.round(rupees * 100);
@@ -28,9 +26,6 @@ export function round2(value: number): number {
   return Math.round((value + Number.EPSILON) * 100) / 100;
 }
 
-/**
- * Format INR using Indian numbering system: ₹1,00,000.00
- */
 export function formatINR(amount: number, showPaise = true): string {
   const safe = Number.isFinite(amount) ? amount : 0;
   const isNegative = safe < 0;
@@ -71,10 +66,6 @@ export function maskAccountNumber(identifier: string, shouldMask: boolean): stri
   return `•••• ${trimmed.slice(-4)}`;
 }
 
-/**
- * Calculate Oxygen Reserve & Available Balance for a single bank account.
- * Oxygen is ALWAYS emergency cash inside bank accounts, never an investment asset.
- */
 export function calculateBankMetrics(bank: BankAccount): ComputedBankMetrics {
   const balancePaise = toPaise(bank.currentBalance);
   const clampedPct = Math.min(100, Math.max(0, round2(bank.oxygenReservePercentage)));
@@ -91,76 +82,64 @@ export function calculateBankMetrics(bank: BankAccount): ComputedBankMetrics {
 }
 
 /**
- * Calculate portfolio asset allocation & performance metrics.
- * Portfolio Percentage = Individual Asset Value / Total Portfolio Value * 100
- * Profit/Loss = Current Value - Invested Value (deposits/withdrawals update investedValue, not P&L)
+ * Helper to infer a matching Asset Group ID for legacy/unassigned demat accounts
+ * when groups exist.
+ */
+export function inferGroupIdForAccount(
+  accountName: string,
+  groups: AssetGroup[]
+): string | null {
+  if (groups.length === 0) return null;
+  const upper = accountName.trim().toUpperCase();
+  const findByName = (key: string) =>
+    groups.find((g) => g.name.trim().toUpperCase() === key)?.id ?? null;
+
+  if (upper.includes('REIT') || upper.includes('INVIT')) {
+    return findByName('REIT') ?? groups[0].id;
+  }
+  if (upper.includes('BOND')) {
+    return findByName('BOND') ?? groups[0].id;
+  }
+  if (upper.includes('GOLD') || upper.includes('SGB')) {
+    return findByName('GOLD') ?? groups[0].id;
+  }
+  if (
+    upper.includes('US') ||
+    upper.includes('IND MONEY') ||
+    upper.includes('INDMONEY') ||
+    upper.includes('FOREIGN')
+  ) {
+    return findByName('US') ?? groups[0].id;
+  }
+  return findByName('EQUITY') ?? groups[0].id;
+}
+
+/**
+ * Calculate portfolio summary across:
+ * 1) Top-level Asset Categories (AssetGroup: EQUITY, REIT, BOND, GOLD, US, + custom)
+ *    - Sub-categories with deductFromParent = true (e.g. REIT -> EQUITY) are automatically
+ *      subtracted from their parent category's gross total to prevent double-counting.
+ *    - Portfolio Target % & Rebalancing operate on these net Asset Category values.
+ * 2) Demat Accounts (AssetCategory) inside each Asset Category
+ *    - Each Demat Account tracks its own Target Share % & Rebalance amount within its category.
+ * 3) Bank Accounts & Oxygen Emergency Reserve (strictly separated from investments).
  */
 export function calculatePortfolioSummary(
   assets: AssetCategory[],
-  banks: BankAccount[]
+  banks: BankAccount[],
+  assetGroups: AssetGroup[] = []
 ): PortfolioSummary {
-  // Defensive exclusion: Oxygen is NEVER an investment asset
-  const investmentAssets = assets.filter(
+  const investmentAccounts = assets.filter(
     (a) => a.name.trim().toLowerCase() !== 'oxygen'
   );
-
-  const totalInvestedPaise = investmentAssets.reduce(
-    (sum, a) => sum + toPaise(a.investedAmount),
-    0
-  );
-  const totalCurrentPaise = investmentAssets.reduce(
-    (sum, a) => sum + toPaise(a.currentValue),
-    0
-  );
-  const totalProfitLossPaise = totalCurrentPaise - totalInvestedPaise;
-  const returnPercentage =
-    totalInvestedPaise > 0
-      ? round2((totalProfitLossPaise / totalInvestedPaise) * 100)
-      : 0;
-
-  const totalTargetPercentage = round2(
-    investmentAssets.reduce((sum, a) => sum + round2(a.targetPercentage), 0)
-  );
-  const isTargetValid = Math.abs(totalTargetPercentage - 100) < 0.01;
-
-  const computedAssets: ComputedAssetMetrics[] = investmentAssets
+  const validGroups = assetGroups
+    .filter((g) => g.name.trim().toLowerCase() !== 'oxygen')
     .slice()
-    .sort((a, b) => a.sortOrder - b.sortOrder)
-    .map((asset) => {
-      const investedPaise = toPaise(asset.investedAmount);
-      const currentPaise = toPaise(asset.currentValue);
-      const profitLossPaise = currentPaise - investedPaise;
-      const actualPercentage =
-        totalCurrentPaise > 0
-          ? round2((currentPaise / totalCurrentPaise) * 100)
-          : 0;
-      const targetPct = round2(asset.targetPercentage);
-      const allocationDifference = round2(actualPercentage - targetPct);
-      const assetReturnPct =
-        investedPaise > 0 ? round2((profitLossPaise / investedPaise) * 100) : 0;
-
-      const targetValuePaise = Math.round((totalCurrentPaise * targetPct) / 100);
-      const rebalancePaise = targetValuePaise - currentPaise;
-
-      return {
-        ...asset,
-        investedAmount: fromPaise(investedPaise),
-        currentValue: fromPaise(currentPaise),
-        targetPercentage: targetPct,
-        actualPercentage,
-        allocationDifference,
-        profitLoss: fromPaise(profitLossPaise),
-        returnPercentage: assetReturnPct,
-        rebalanceAmount: fromPaise(rebalancePaise),
-      };
-    });
+    .sort((a, b) => a.sortOrder - b.sortOrder);
 
   // Bank & Oxygen calculations — strictly NO double-counting
   const computedBanks = banks.map(calculateBankMetrics);
-  const totalBankPaise = computedBanks.reduce(
-    (sum, b) => sum + toPaise(b.currentBalance),
-    0
-  );
+  const totalBankPaise = computedBanks.reduce((sum, b) => sum + toPaise(b.currentBalance), 0);
   const totalOxygenPaise = computedBanks.reduce(
     (sum, b) => sum + toPaise(b.oxygenReserveAmount),
     0
@@ -169,9 +148,236 @@ export function calculatePortfolioSummary(
   const effectiveOxygenPercentage =
     totalBankPaise > 0 ? round2((totalOxygenPaise / totalBankPaise) * 100) : 0;
 
-  // Combined Net Worth = Investment Portfolio + Total Bank Balance
-  // (Oxygen is already a reserved slice of Total Bank Balance, so it is NEVER added again)
-  const combinedNetWorthPaise = totalCurrentPaise + totalBankPaise;
+  // Backward-compatible flat mode when no AssetGroups are provided
+  if (validGroups.length === 0) {
+    const totalInvestedPaise = investmentAccounts.reduce(
+      (sum, a) => sum + toPaise(a.investedAmount),
+      0
+    );
+    const totalCurrentPaise = investmentAccounts.reduce(
+      (sum, a) => sum + toPaise(a.currentValue),
+      0
+    );
+    const totalProfitLossPaise = totalCurrentPaise - totalInvestedPaise;
+    const returnPercentage =
+      totalInvestedPaise > 0 ? round2((totalProfitLossPaise / totalInvestedPaise) * 100) : 0;
+    const totalTargetPercentage = round2(
+      investmentAccounts.reduce((sum, a) => sum + round2(a.targetPercentage), 0)
+    );
+
+    const computedAssets: ComputedAssetMetrics[] = investmentAccounts
+      .slice()
+      .sort((a, b) => a.sortOrder - b.sortOrder)
+      .map((asset) => {
+        const investedPaise = toPaise(asset.investedAmount);
+        const currentPaise = toPaise(asset.currentValue);
+        const profitLossPaise = currentPaise - investedPaise;
+        const actualPercentage =
+          totalCurrentPaise > 0 ? round2((currentPaise / totalCurrentPaise) * 100) : 0;
+        const targetPct = round2(asset.targetPercentage);
+        const targetValuePaise = Math.round((totalCurrentPaise * targetPct) / 100);
+        return {
+          ...asset,
+          groupName: 'Uncategorized',
+          investedAmount: fromPaise(investedPaise),
+          currentValue: fromPaise(currentPaise),
+          targetPercentage: targetPct,
+          actualPercentage,
+          allocationDifference: round2(actualPercentage - targetPct),
+          categorySharePercentage: actualPercentage,
+          categoryShareDifference: round2(actualPercentage - targetPct),
+          categoryRebalanceAmount: fromPaise(targetValuePaise - currentPaise),
+          profitLoss: fromPaise(profitLossPaise),
+          returnPercentage:
+            investedPaise > 0 ? round2((profitLossPaise / investedPaise) * 100) : 0,
+          rebalanceAmount: fromPaise(targetValuePaise - currentPaise),
+        };
+      });
+
+    return {
+      totalInvested: fromPaise(totalInvestedPaise),
+      totalCurrentValue: fromPaise(totalCurrentPaise),
+      totalProfitLoss: fromPaise(totalProfitLossPaise),
+      returnPercentage,
+      totalTargetPercentage,
+      isTargetValid: Math.abs(totalTargetPercentage - 100) < 0.01,
+      totalBankBalance: fromPaise(totalBankPaise),
+      totalOxygenReserve: fromPaise(totalOxygenPaise),
+      availableInvestableBalance: fromPaise(totalAvailablePaise),
+      effectiveOxygenPercentage,
+      combinedNetWorth: fromPaise(totalCurrentPaise + totalBankPaise),
+      assetGroups: [],
+      assets: computedAssets,
+      banks: computedBanks,
+    };
+  }
+
+  // ── HIERARCHICAL MODE: Asset Categories + Demat Accounts + Sub-Category Deduction ──
+  const groupMap = new Map(validGroups.map((g) => [g.id, g]));
+  const accountsByGroup = new Map<string, AssetCategory[]>();
+  validGroups.forEach((g) => accountsByGroup.set(g.id, []));
+
+  for (const acc of investmentAccounts) {
+    const resolvedGroupId =
+      acc.assetGroupId && groupMap.has(acc.assetGroupId)
+        ? acc.assetGroupId
+        : inferGroupIdForAccount(acc.name, validGroups);
+    if (resolvedGroupId && accountsByGroup.has(resolvedGroupId)) {
+      accountsByGroup.get(resolvedGroupId)!.push(acc);
+    }
+  }
+
+  // Pass 1: Compute gross totals per Asset Group
+  const grossByGroup = new Map<string, { investedPaise: number; currentPaise: number }>();
+  for (const g of validGroups) {
+    const list = accountsByGroup.get(g.id) ?? [];
+    const investedPaise = list.reduce((s, a) => s + toPaise(a.investedAmount), 0);
+    const currentPaise = list.reduce((s, a) => s + toPaise(a.currentValue), 0);
+    grossByGroup.set(g.id, { investedPaise, currentPaise });
+  }
+
+  // Pass 2: Accumulate sub-category deductions (e.g. REIT deducted from EQUITY)
+  const deductionsByParent = new Map<
+    string,
+    { investedPaise: number; currentPaise: number; childNames: string[] }
+  >();
+  for (const g of validGroups) {
+    if (g.deductFromParent && g.parentGroupId && groupMap.has(g.parentGroupId)) {
+      const childGross = grossByGroup.get(g.id) ?? { investedPaise: 0, currentPaise: 0 };
+      const existing = deductionsByParent.get(g.parentGroupId) ?? {
+        investedPaise: 0,
+        currentPaise: 0,
+        childNames: [],
+      };
+      existing.investedPaise += childGross.investedPaise;
+      existing.currentPaise += childGross.currentPaise;
+      existing.childNames.push(g.name);
+      deductionsByParent.set(g.parentGroupId, existing);
+    }
+  }
+
+  // Pass 3: Compute Net totals per Asset Group & Overall Portfolio Totals (zero double-counting!)
+  const netByGroup = new Map<
+    string,
+    {
+      grossInvestedPaise: number;
+      grossCurrentPaise: number;
+      deductedInvestedPaise: number;
+      deductedCurrentPaise: number;
+      netInvestedPaise: number;
+      netCurrentPaise: number;
+      childNames: string[];
+    }
+  >();
+
+  let totalInvestedPaise = 0;
+  let totalCurrentPaise = 0;
+
+  for (const g of validGroups) {
+    const gross = grossByGroup.get(g.id) ?? { investedPaise: 0, currentPaise: 0 };
+    const ded = deductionsByParent.get(g.id) ?? {
+      investedPaise: 0,
+      currentPaise: 0,
+      childNames: [],
+    };
+    const netInvestedPaise = Math.max(0, gross.investedPaise - ded.investedPaise);
+    const netCurrentPaise = Math.max(0, gross.currentPaise - ded.currentPaise);
+
+    netByGroup.set(g.id, {
+      grossInvestedPaise: gross.investedPaise,
+      grossCurrentPaise: gross.currentPaise,
+      deductedInvestedPaise: ded.investedPaise,
+      deductedCurrentPaise: ded.currentPaise,
+      netInvestedPaise,
+      netCurrentPaise,
+      childNames: ded.childNames,
+    });
+
+    totalInvestedPaise += netInvestedPaise;
+    totalCurrentPaise += netCurrentPaise;
+  }
+
+  const totalProfitLossPaise = totalCurrentPaise - totalInvestedPaise;
+  const returnPercentage =
+    totalInvestedPaise > 0 ? round2((totalProfitLossPaise / totalInvestedPaise) * 100) : 0;
+  const totalTargetPercentage = round2(
+    validGroups.reduce((sum, g) => sum + round2(g.targetPercentage), 0)
+  );
+  const isTargetValid = Math.abs(totalTargetPercentage - 100) < 0.01;
+
+  // Pass 4: Build ComputedAssetGroupMetrics & per-Demat ComputedAssetMetrics
+  const allComputedAssets: ComputedAssetMetrics[] = [];
+  const computedGroups: ComputedAssetGroupMetrics[] = validGroups.map((g) => {
+    const net = netByGroup.get(g.id)!;
+    const groupPLPaise = net.netCurrentPaise - net.netInvestedPaise;
+    const groupReturnPct =
+      net.netInvestedPaise > 0 ? round2((groupPLPaise / net.netInvestedPaise) * 100) : 0;
+    const actualPct =
+      totalCurrentPaise > 0 ? round2((net.netCurrentPaise / totalCurrentPaise) * 100) : 0;
+    const targetPct = round2(g.targetPercentage);
+    const targetValuePaise = Math.round((totalCurrentPaise * targetPct) / 100);
+    const rebalancePaise = targetValuePaise - net.netCurrentPaise;
+
+    const groupAccountsRaw = (accountsByGroup.get(g.id) ?? [])
+      .slice()
+      .sort((a, b) => a.sortOrder - b.sortOrder);
+
+    const dematTargetShareSum = round2(
+      groupAccountsRaw.reduce((sum, a) => sum + round2(a.targetPercentage), 0)
+    );
+
+    const computedGroupAccounts: ComputedAssetMetrics[] = groupAccountsRaw.map((acc) => {
+      const invPaise = toPaise(acc.investedAmount);
+      const curPaise = toPaise(acc.currentValue);
+      const plPaise = curPaise - invPaise;
+      const portfolioPct =
+        totalCurrentPaise > 0 ? round2((curPaise / totalCurrentPaise) * 100) : 0;
+      const catSharePct =
+        net.grossCurrentPaise > 0 ? round2((curPaise / net.grossCurrentPaise) * 100) : 0;
+      const dematTargetPct = round2(acc.targetPercentage);
+      const dematTargetValPaise = Math.round((net.grossCurrentPaise * dematTargetPct) / 100);
+      const dematRebalancePaise = dematTargetValPaise - curPaise;
+
+      const computed: ComputedAssetMetrics = {
+        ...acc,
+        assetGroupId: g.id,
+        groupName: g.name,
+        investedAmount: fromPaise(invPaise),
+        currentValue: fromPaise(curPaise),
+        targetPercentage: dematTargetPct,
+        actualPercentage: portfolioPct,
+        allocationDifference: round2(catSharePct - dematTargetPct),
+        categorySharePercentage: catSharePct,
+        categoryShareDifference: round2(catSharePct - dematTargetPct),
+        categoryRebalanceAmount: fromPaise(dematRebalancePaise),
+        profitLoss: fromPaise(plPaise),
+        returnPercentage: invPaise > 0 ? round2((plPaise / invPaise) * 100) : 0,
+        rebalanceAmount: fromPaise(dematRebalancePaise),
+      };
+      allComputedAssets.push(computed);
+      return computed;
+    });
+
+    return {
+      ...g,
+      parentGroupName: g.parentGroupId ? groupMap.get(g.parentGroupId)?.name ?? null : null,
+      grossInvested: fromPaise(net.grossInvestedPaise),
+      grossCurrentValue: fromPaise(net.grossCurrentPaise),
+      deductedInvested: fromPaise(net.deductedInvestedPaise),
+      deductedCurrentValue: fromPaise(net.deductedCurrentPaise),
+      deductedChildNames: net.childNames,
+      netInvested: fromPaise(net.netInvestedPaise),
+      netCurrentValue: fromPaise(net.netCurrentPaise),
+      profitLoss: fromPaise(groupPLPaise),
+      returnPercentage: groupReturnPct,
+      targetPercentage: targetPct,
+      actualPercentage: actualPct,
+      allocationDifference: round2(actualPct - targetPct),
+      rebalanceAmount: fromPaise(rebalancePaise),
+      dematTargetShareSum,
+      accounts: computedGroupAccounts,
+    };
+  });
 
   return {
     totalInvested: fromPaise(totalInvestedPaise),
@@ -184,16 +390,13 @@ export function calculatePortfolioSummary(
     totalOxygenReserve: fromPaise(totalOxygenPaise),
     availableInvestableBalance: fromPaise(totalAvailablePaise),
     effectiveOxygenPercentage,
-    combinedNetWorth: fromPaise(combinedNetWorthPaise),
-    assets: computedAssets,
+    combinedNetWorth: fromPaise(totalCurrentPaise + totalBankPaise),
+    assetGroups: computedGroups,
+    assets: allComputedAssets,
     banks: computedBanks,
   };
 }
 
-/**
- * Pure state transitions for transactions — ensures deposits/withdrawals/transfers
- * NEVER fabricate investment profit or loss.
- */
 export function applyBankDeposit(bank: BankAccount, amount: number): BankAccount {
   const newBalancePaise = toPaise(bank.currentBalance) + toPaise(amount);
   return { ...bank, currentBalance: fromPaise(newBalancePaise) };
@@ -234,10 +437,6 @@ export function applyBankTransfer(
   });
 }
 
-/**
- * Investment Buy: adds equal amount to BOTH investedAmount AND currentValue,
- * so the act of depositing/buying does NOT create artificial profit or loss.
- */
 export function applyAssetBuy(asset: AssetCategory, amount: number): AssetCategory {
   const deltaPaise = toPaise(amount);
   return {
@@ -247,10 +446,6 @@ export function applyAssetBuy(asset: AssetCategory, amount: number): AssetCatego
   };
 }
 
-/**
- * Investment Sell: reduces currentValue by sold amount and proportionally reduces
- * investedAmount (or caps at 0) so realized withdrawal doesn't distort remaining cost basis.
- */
 export function applyAssetSell(asset: AssetCategory, amount: number): AssetCategory {
   const sellPaise = toPaise(amount);
   const currentPaise = toPaise(asset.currentValue);
@@ -272,10 +467,6 @@ export function applyAssetSell(asset: AssetCategory, amount: number): AssetCateg
   };
 }
 
-/**
- * Market Valuation Update: changes ONLY currentValue, leaving investedAmount untouched,
- * which accurately measures true investment profit or loss.
- */
 export function applyAssetValuationUpdate(
   asset: AssetCategory,
   newCurrentValue: number
@@ -286,9 +477,6 @@ export function applyAssetValuationUpdate(
   };
 }
 
-/**
- * Calculate MOM / YOY period-over-period growth from immutable snapshots.
- */
 export function calculatePortfolioGrowthSeries(
   snapshots: PortfolioSnapshot[]
 ): SnapshotGrowthPoint[] {

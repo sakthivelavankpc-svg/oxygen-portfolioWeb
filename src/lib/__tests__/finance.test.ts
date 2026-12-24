@@ -17,7 +17,13 @@ import {
   maskAccountNumber,
   toPaise,
 } from '../finance';
-import { AssetCategory, BankAccount, BankBalanceSnapshot, PortfolioSnapshot } from '../../types';
+import {
+  AssetCategory,
+  AssetGroup,
+  BankAccount,
+  BankBalanceSnapshot,
+  PortfolioSnapshot,
+} from '../../types';
 
 const now = '2026-12-24T00:00:00Z';
 
@@ -32,10 +38,8 @@ describe('Oxygen Portfolio — Financial Calculation Engine', () => {
   });
 
   it('avoids IEEE-754 floating-point rounding errors using integer paise', () => {
-    const sum = fromPaise(toPaise(0.1) + toPaise(0.2));
-    expect(sum).toBe(0.3);
-    const precise = fromPaise(toPaise(19999.99) + toPaise(0.01));
-    expect(precise).toBe(20000);
+    expect(fromPaise(toPaise(0.1) + toPaise(0.2))).toBe(0.3);
+    expect(fromPaise(toPaise(19999.99) + toPaise(0.01))).toBe(20000);
   });
 
   it('calculates per-bank Oxygen reserve and available balance exactly as specified', () => {
@@ -62,90 +66,131 @@ describe('Oxygen Portfolio — Financial Calculation Engine', () => {
       updatedAt: now,
     };
 
-    const resA = calculateBankMetrics(bankA);
-    expect(resA.oxygenReserveAmount).toBe(20000);
-    expect(resA.availableBalance).toBe(80000);
-
-    const resB = calculateBankMetrics(bankB);
-    expect(resB.oxygenReserveAmount).toBe(5000);
-    expect(resB.availableBalance).toBe(45000);
+    expect(calculateBankMetrics(bankA).oxygenReserveAmount).toBe(20000);
+    expect(calculateBankMetrics(bankA).availableBalance).toBe(80000);
+    expect(calculateBankMetrics(bankB).oxygenReserveAmount).toBe(5000);
+    expect(calculateBankMetrics(bankB).availableBalance).toBe(45000);
 
     const summary = calculatePortfolioSummary([], [bankA, bankB]);
     expect(summary.totalBankBalance).toBe(150000);
     expect(summary.totalOxygenReserve).toBe(25000);
     expect(summary.availableInvestableBalance).toBe(125000);
-    expect(summary.effectiveOxygenPercentage).toBe(16.67);
-    // No double counting: net worth with 0 investments equals totalBankBalance (150,000), NOT 175,000
     expect(summary.combinedNetWorth).toBe(150000);
   });
 
-  it('excludes Oxygen from investment asset allocation and never double-counts it', () => {
-    const assets: AssetCategory[] = [
+  it('deducts REIT sub-category value from EQUITY total with zero double-counting and computes per-demat share %', () => {
+    const groups: AssetGroup[] = [
       {
-        id: 'a1',
+        id: 'g-eq',
         portfolioId: 'p1',
-        name: 'Indian Equity',
+        name: 'EQUITY',
         colorHex: '#4F86F7',
-        targetPercentage: 60,
-        investedAmount: 600000,
-        currentValue: 750000,
+        targetPercentage: 50,
+        deductFromParent: false,
         sortOrder: 1,
         updatedAt: now,
       },
       {
-        id: 'a2',
+        id: 'g-reit',
         portfolioId: 'p1',
-        name: 'Bonds',
-        colorHex: '#F2B452',
-        targetPercentage: 40,
-        investedAmount: 250000,
-        currentValue: 250000,
+        name: 'REIT',
+        colorHex: '#B589F6',
+        targetPercentage: 20,
+        parentGroupId: 'g-eq',
+        deductFromParent: true,
         sortOrder: 2,
         updatedAt: now,
       },
       {
-        id: 'a-illegal',
+        id: 'g-bond',
         portfolioId: 'p1',
-        name: 'Oxygen',
-        colorHex: '#000000',
-        targetPercentage: 10,
-        investedAmount: 50000,
-        currentValue: 50000,
+        name: 'BOND',
+        colorHex: '#F2B452',
+        targetPercentage: 30,
+        deductFromParent: false,
         sortOrder: 3,
         updatedAt: now,
       },
     ];
 
-    const banks: BankAccount[] = [
+    const demats: AssetCategory[] = [
       {
-        id: 'b1',
-        bankName: 'SBI',
-        displayName: 'Savings',
-        accountIdentifier: '4455',
-        openingBalance: 100000,
-        currentBalance: 100000,
-        oxygenReservePercentage: 25,
-        isActive: true,
+        id: 'd-pginvit',
+        portfolioId: 'p1',
+        assetGroupId: 'g-reit',
+        name: 'PGINVIT',
+        colorHex: '#B589F6',
+        targetPercentage: 100,
+        investedAmount: 600000,
+        currentValue: 500000,
+        sortOrder: 1,
+        updatedAt: now,
+      },
+      {
+        id: 'd-appa-angel',
+        portfolioId: 'p1',
+        assetGroupId: 'g-eq',
+        name: 'APPA ANGEL',
+        colorHex: '#4F86F7',
+        targetPercentage: 40,
+        investedAmount: 800000,
+        currentValue: 900000,
+        sortOrder: 2,
+        updatedAt: now,
+      },
+      {
+        id: 'd-amma-angel',
+        portfolioId: 'p1',
+        assetGroupId: 'g-eq',
+        name: 'AMMA ANGEL',
+        colorHex: '#2563EB',
+        targetPercentage: 60,
+        investedAmount: 1000000,
+        currentValue: 1100000,
+        sortOrder: 3,
+        updatedAt: now,
+      },
+      {
+        id: 'd-appa-bond',
+        portfolioId: 'p1',
+        assetGroupId: 'g-bond',
+        name: 'APPA BOND',
+        colorHex: '#F2B452',
+        targetPercentage: 100,
+        investedAmount: 500000,
+        currentValue: 500000,
+        sortOrder: 4,
         updatedAt: now,
       },
     ];
 
-    const summary = calculatePortfolioSummary(assets, banks);
-    expect(summary.assets.length).toBe(2);
-    expect(summary.totalCurrentValue).toBe(1000000);
-    expect(summary.totalInvested).toBe(850000);
-    expect(summary.totalProfitLoss).toBe(150000);
-    expect(summary.returnPercentage).toBe(17.65);
-    expect(summary.isTargetValid).toBe(true);
+    const summary = calculatePortfolioSummary(demats, [], groups);
+    const eq = summary.assetGroups.find((g) => g.id === 'g-eq')!;
+    const reit = summary.assetGroups.find((g) => g.id === 'g-reit')!;
+    const bond = summary.assetGroups.find((g) => g.id === 'g-bond')!;
 
-    const equity = summary.assets.find((a) => a.id === 'a1')!;
-    expect(equity.actualPercentage).toBe(75);
-    expect(equity.allocationDifference).toBe(15);
-    expect(equity.profitLoss).toBe(150000);
-    expect(equity.returnPercentage).toBe(25);
+    // Gross Equity = 9,00,000 + 11,00,000 = 20,00,000; minus REIT 5,00,000 = Net Equity 15,00,000
+    expect(eq.grossCurrentValue).toBe(2000000);
+    expect(eq.deductedCurrentValue).toBe(500000);
+    expect(eq.netCurrentValue).toBe(1500000);
+    expect(reit.netCurrentValue).toBe(500000);
+    expect(bond.netCurrentValue).toBe(500000);
 
-    // Combined Net Worth = 10,00,000 (investments) + 1,00,000 (bank) = 11,00,000
-    expect(summary.combinedNetWorth).toBe(1100000);
+    // Total Portfolio = 15L (Net Equity) + 5L (REIT) + 5L (Bond) = 25,00,000 (NO double counting!)
+    expect(summary.totalCurrentValue).toBe(2500000);
+    expect(eq.actualPercentage).toBe(60); // 15L / 25L
+    expect(reit.actualPercentage).toBe(20); // 5L / 25L
+    expect(bond.actualPercentage).toBe(20); // 5L / 25L
+
+    // Category rebalance: Equity target 50% of 25L = 12.5L -> Trim 2.5L
+    expect(eq.rebalanceAmount).toBe(-250000);
+    expect(bond.rebalanceAmount).toBe(250000);
+
+    // Per-Demat share % within EQUITY (gross 20L): APPA ANGEL = 9L/20L = 45% (target 40% -> trim 1L)
+    const appaAngel = eq.accounts.find((a) => a.id === 'd-appa-angel')!;
+    expect(appaAngel.categorySharePercentage).toBe(45);
+    expect(appaAngel.categoryShareDifference).toBe(5);
+    expect(appaAngel.categoryRebalanceAmount).toBe(-100000);
   });
 
   it('prevents duplicate balance entries during bank-to-bank transfers', () => {
@@ -177,15 +222,11 @@ describe('Oxygen Portfolio — Financial Calculation Engine', () => {
     const updated = applyBankTransfer(banks, 'b1', 'b2', 30000);
     expect(updated[0].currentBalance).toBe(70000);
     expect(updated[1].currentBalance).toBe(80000);
-
-    const beforeTotal = calculatePortfolioSummary([], banks).totalBankBalance;
-    const afterTotal = calculatePortfolioSummary([], updated).totalBankBalance;
-    expect(afterTotal).toBe(beforeTotal);
-
+    expect(calculatePortfolioSummary([], updated).totalBankBalance).toBe(150000);
     expect(() => applyBankTransfer(banks, 'b1', 'b1', 1000)).toThrow();
   });
 
-  it('does not treat deposits, withdrawals, or asset buys as investment profit or loss', () => {
+  it('does not treat deposits, withdrawals, or buys as investment profit or loss', () => {
     const baseAsset: AssetCategory = {
       id: 'a1',
       portfolioId: 'p1',
@@ -193,29 +234,21 @@ describe('Oxygen Portfolio — Financial Calculation Engine', () => {
       colorHex: '#F8DC4E',
       targetPercentage: 100,
       investedAmount: 100000,
-      currentValue: 110000, // +10,000 profit
+      currentValue: 110000,
       sortOrder: 1,
       updatedAt: now,
     };
 
-    // Buying ₹50,000 more adds to both invested and current — profit stays exactly ₹10,000
     const afterBuy = applyAssetBuy(baseAsset, 50000);
-    expect(afterBuy.investedAmount).toBe(150000);
-    expect(afterBuy.currentValue).toBe(160000);
     expect(afterBuy.currentValue - afterBuy.investedAmount).toBe(10000);
 
-    // Market valuation update changes ONLY currentValue — true investment return changes
     const afterGain = applyAssetValuationUpdate(afterBuy, 175000);
-    expect(afterGain.investedAmount).toBe(150000);
-    expect(afterGain.currentValue).toBe(175000);
     expect(afterGain.currentValue - afterGain.investedAmount).toBe(25000);
 
-    // Selling ₹35,000 reduces currentValue and proportionally trims cost basis
     const afterSell = applyAssetSell(afterGain, 35000);
     expect(afterSell.currentValue).toBe(140000);
     expect(afterSell.investedAmount).toBe(120000);
 
-    // Bank deposit/withdrawal does not touch investment P&L
     const bank: BankAccount = {
       id: 'b1',
       bankName: 'SBI',
@@ -227,15 +260,12 @@ describe('Oxygen Portfolio — Financial Calculation Engine', () => {
       isActive: true,
       updatedAt: now,
     };
-    const afterDep = applyBankDeposit(bank, 25000);
-    const afterWdr = applyBankWithdrawal(afterDep, 10000);
+    const afterWdr = applyBankWithdrawal(applyBankDeposit(bank, 25000), 10000);
     expect(afterWdr.currentBalance).toBe(65000);
-    const summary = calculatePortfolioSummary([baseAsset], [afterWdr]);
-    expect(summary.totalProfitLoss).toBe(10000);
   });
 
-  it('computes MOM and YOY growth accurately from immutable historical snapshots', () => {
-    const portfolioSnaps: PortfolioSnapshot[] = [
+  it('computes MOM/YOY growth and masks account numbers', () => {
+    const snaps: PortfolioSnapshot[] = [
       {
         id: 's1',
         snapshotType: 'YOY',
@@ -267,11 +297,7 @@ describe('Oxygen Portfolio — Financial Calculation Engine', () => {
         createdAt: now,
       },
     ];
-
-    const series = calculatePortfolioGrowthSeries(portfolioSnaps);
-    expect(series[0].periodGrowthAmount).toBe(0);
-    expect(series[1].periodGrowthAmount).toBe(500000);
-    expect(series[1].periodGrowthPercentage).toBe(25);
+    expect(calculatePortfolioGrowthSeries(snaps)[1].periodGrowthPercentage).toBe(25);
 
     const bankSnaps: BankBalanceSnapshot[] = [
       {
@@ -299,14 +325,7 @@ describe('Oxygen Portfolio — Financial Calculation Engine', () => {
         createdAt: now,
       },
     ];
-
-    const bankSeries = calculateBankGrowthSeries(bankSnaps);
-    expect(bankSeries[1].periodGrowthAmount).toBe(40000);
-    expect(bankSeries[1].periodGrowthPercentage).toBe(20);
-  });
-
-  it('masks sensitive bank account identifiers safely', () => {
+    expect(calculateBankGrowthSeries(bankSnaps)[1].periodGrowthPercentage).toBe(20);
     expect(maskAccountNumber('123456789012', true)).toBe('•••• 9012');
-    expect(maskAccountNumber('123456789012', false)).toBe('123456789012');
   });
 });

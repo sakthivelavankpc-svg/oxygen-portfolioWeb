@@ -13,7 +13,7 @@ export const isSupabaseConfigured = Boolean(
 );
 
 let client: SupabaseClient | null = null;
-if (isSupabaseConfigured) {
+if (isValidHttpUrl && isSupabaseConfigured) {
   try {
     client = createClient(supabaseUrl, supabaseAnonKey, {
       auth: {

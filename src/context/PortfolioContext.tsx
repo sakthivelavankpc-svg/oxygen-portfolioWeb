@@ -2,6 +2,7 @@ import React, { createContext, useCallback, useContext, useEffect, useMemo, useS
 import {
   ApplicationSettings,
   AssetCategory,
+  AssetGroup,
   BankAccount,
   BankBalanceSnapshot,
   PortfolioSnapshot,
@@ -19,13 +20,14 @@ import {
   calculatePortfolioSummary,
   round2,
 } from '../lib/finance';
-import { createSampleDataset } from '../lib/sampleData';
+import { createDefaultAssetGroups, createSampleDataset } from '../lib/sampleData';
 import { supabase } from '../lib/supabase';
 import { useAuth } from './AuthContext';
 
 export type SyncStatus = 'synced' | 'syncing' | 'offline' | 'local_demo' | 'error';
 
 interface LocalStorePayload {
+  assetGroups: AssetGroup[];
   assets: AssetCategory[];
   banks: BankAccount[];
   transactions: TransactionRecord[];
@@ -36,6 +38,7 @@ interface LocalStorePayload {
 
 interface PortfolioContextValue {
   portfolioId: string;
+  assetGroups: AssetGroup[];
   assets: AssetCategory[];
   banks: BankAccount[];
   transactions: TransactionRecord[];
@@ -50,8 +53,17 @@ interface PortfolioContextValue {
   clearError: () => void;
   refreshData: () => Promise<void>;
 
-  // Asset actions
-  addAsset: (input: Omit<AssetCategory, 'id' | 'portfolioId' | 'updatedAt' | 'sortOrder'>) => Promise<void>;
+  // Top-level Asset Category (AssetGroup) actions
+  addAssetGroup: (
+    input: Omit<AssetGroup, 'id' | 'portfolioId' | 'updatedAt' | 'sortOrder'>
+  ) => Promise<void>;
+  updateAssetGroup: (id: string, patch: Partial<AssetGroup>) => Promise<void>;
+  deleteAssetGroup: (id: string) => Promise<void>;
+
+  // Demat Account (AssetCategory) actions
+  addAsset: (
+    input: Omit<AssetCategory, 'id' | 'portfolioId' | 'updatedAt' | 'sortOrder'>
+  ) => Promise<void>;
   updateAsset: (id: string, patch: Partial<AssetCategory>) => Promise<void>;
   deleteAsset: (id: string) => Promise<void>;
   recordAssetTransaction: (params: {
@@ -102,7 +114,7 @@ const DEFAULT_SETTINGS: ApplicationSettings = {
   themeMode: 'light',
 };
 
-const LOCAL_STORAGE_KEY = 'oxygen_portfolio_local_store_v1';
+const LOCAL_STORAGE_KEY = 'oxygen_portfolio_local_store_v2';
 
 const PortfolioContext = createContext<PortfolioContextValue | undefined>(undefined);
 
@@ -119,6 +131,10 @@ function readLocalStore(): LocalStorePayload {
     if (raw) {
       const parsed = JSON.parse(raw) as Partial<LocalStorePayload>;
       return {
+        assetGroups:
+          parsed.assetGroups && parsed.assetGroups.length > 0
+            ? parsed.assetGroups
+            : createDefaultAssetGroups('local-portfolio'),
         assets: parsed.assets ?? [],
         banks: parsed.banks ?? [],
         transactions: parsed.transactions ?? [],
@@ -128,7 +144,7 @@ function readLocalStore(): LocalStorePayload {
       };
     }
   } catch {
-    // Fallback to initial sample dataset
+    // Fallback
   }
   const sample = createSampleDataset('local-portfolio');
   return {
@@ -150,6 +166,7 @@ export const PortfolioProvider: React.FC<{ children: React.ReactNode }> = ({ chi
   const useCloud = Boolean(supabase && user && !isDemoMode);
 
   const [portfolioId, setPortfolioId] = useState<string>('local-portfolio');
+  const [assetGroups, setAssetGroups] = useState<AssetGroup[]>([]);
   const [assets, setAssets] = useState<AssetCategory[]>([]);
   const [banks, setBanks] = useState<BankAccount[]>([]);
   const [transactions, setTransactions] = useState<TransactionRecord[]>([]);
@@ -196,6 +213,7 @@ export const PortfolioProvider: React.FC<{ children: React.ReactNode }> = ({ chi
     (next: Partial<LocalStorePayload>) => {
       if (useCloud) return;
       saveLocalStore({
+        assetGroups: next.assetGroups ?? assetGroups,
         assets: next.assets ?? assets,
         banks: next.banks ?? banks,
         transactions: next.transactions ?? transactions,
@@ -204,7 +222,7 @@ export const PortfolioProvider: React.FC<{ children: React.ReactNode }> = ({ chi
         settings: next.settings ?? settings,
       });
     },
-    [useCloud, assets, banks, transactions, portfolioSnapshots, bankSnapshots, settings]
+    [useCloud, assetGroups, assets, banks, transactions, portfolioSnapshots, bankSnapshots, settings]
   );
 
   const refreshData = useCallback(async () => {
@@ -214,6 +232,7 @@ export const PortfolioProvider: React.FC<{ children: React.ReactNode }> = ({ chi
     if (!useCloud || !supabase || !user) {
       const local = readLocalStore();
       setPortfolioId('local-portfolio');
+      setAssetGroups(local.assetGroups);
       setAssets(local.assets);
       setBanks(local.banks);
       setTransactions(local.transactions);
@@ -234,7 +253,6 @@ export const PortfolioProvider: React.FC<{ children: React.ReactNode }> = ({ chi
     try {
       setSyncStatus('syncing');
 
-      // Ensure user has a default portfolio
       let { data: portfoliosData, error: pErr } = await supabase
         .from('portfolios')
         .select('id')
@@ -260,7 +278,8 @@ export const PortfolioProvider: React.FC<{ children: React.ReactNode }> = ({ chi
       }
       setPortfolioId(activePortfolioId);
 
-      const [assetsRes, banksRes, txRes, psRes, bsRes, setRes] = await Promise.all([
+      const [groupsRes, assetsRes, banksRes, txRes, psRes, bsRes, setRes] = await Promise.all([
+        supabase.from('asset_groups').select('*').eq('user_id', user.id).order('sort_order'),
         supabase.from('asset_categories').select('*').eq('user_id', user.id).order('sort_order'),
         supabase.from('bank_accounts').select('*').eq('user_id', user.id).order('created_at'),
         supabase
@@ -288,10 +307,34 @@ export const PortfolioProvider: React.FC<{ children: React.ReactNode }> = ({ chi
       if (psRes.error) throw psRes.error;
       if (bsRes.error) throw bsRes.error;
 
+      // Graceful handling if migration 0004 hasn't been run yet in Supabase
+      if (groupsRes.error) {
+        setAssetGroups([]);
+        setErrorMessage(
+          'Run SQL Migration 0004 in Supabase SQL Editor to enable Asset Categories (EQUITY, REIT, BOND, GOLD, US) and REIT deduction.'
+        );
+      } else {
+        setAssetGroups(
+          (groupsRes.data ?? []).map((row) => ({
+            id: row.id,
+            portfolioId: row.portfolio_id,
+            name: row.name,
+            colorHex: row.color_hex,
+            targetPercentage: Number(row.target_percentage),
+            parentGroupId: row.parent_group_id ?? null,
+            deductFromParent: Boolean(row.deduct_from_parent),
+            sortOrder: Number(row.sort_order),
+            notes: row.notes ?? '',
+            updatedAt: row.updated_at,
+          }))
+        );
+      }
+
       setAssets(
         (assetsRes.data ?? []).map((row) => ({
           id: row.id,
           portfolioId: row.portfolio_id,
+          assetGroupId: row.asset_group_id ?? null,
           name: row.name,
           colorHex: row.color_hex,
           targetPercentage: Number(row.target_percentage),
@@ -386,15 +429,165 @@ export const PortfolioProvider: React.FC<{ children: React.ReactNode }> = ({ chi
     void refreshData();
   }, [refreshData]);
 
-  const summary = useMemo(() => calculatePortfolioSummary(assets, banks), [assets, banks]);
+  const summary = useMemo(
+    () => calculatePortfolioSummary(assets, banks, assetGroups),
+    [assets, banks, assetGroups]
+  );
 
-  // ── ASSET MUTATIONS ────────────────────────────────────────────────────────
+  // ── TOP-LEVEL ASSET CATEGORY (AssetGroup) MUTATIONS ────────────────────────
+  const addAssetGroup = async (
+    input: Omit<AssetGroup, 'id' | 'portfolioId' | 'updatedAt' | 'sortOrder'>
+  ) => {
+    if (input.name.trim().toLowerCase() === 'oxygen') {
+      const msg = 'Oxygen is emergency bank cash and cannot be added as an investment category.';
+      setErrorMessage(msg);
+      throw new Error(msg);
+    }
+    ensureOnlineForCloud();
+    const now = new Date().toISOString();
+    const nextSort = assetGroups.length + 1;
+
+    if (useCloud && supabase && user) {
+      setSyncStatus('syncing');
+      const { data, error } = await supabase
+        .from('asset_groups')
+        .insert({
+          user_id: user.id,
+          portfolio_id: portfolioId,
+          name: input.name.trim(),
+          color_hex: input.colorHex,
+          target_percentage: round2(input.targetPercentage),
+          parent_group_id: input.parentGroupId || null,
+          deduct_from_parent: Boolean(input.deductFromParent && input.parentGroupId),
+          sort_order: nextSort,
+          notes: input.notes ?? '',
+        })
+        .select('*')
+        .single();
+      if (error) {
+        setSyncStatus('error');
+        setErrorMessage(error.message);
+        throw error;
+      }
+      const created: AssetGroup = {
+        id: data.id,
+        portfolioId: data.portfolio_id,
+        name: data.name,
+        colorHex: data.color_hex,
+        targetPercentage: Number(data.target_percentage),
+        parentGroupId: data.parent_group_id ?? null,
+        deductFromParent: Boolean(data.deduct_from_parent),
+        sortOrder: Number(data.sort_order),
+        notes: data.notes ?? '',
+        updatedAt: data.updated_at,
+      };
+      setAssetGroups((prev) => [...prev, created]);
+      setSyncStatus('synced');
+      return;
+    }
+
+    const created: AssetGroup = {
+      id: generateId(),
+      portfolioId,
+      name: input.name.trim(),
+      colorHex: input.colorHex,
+      targetPercentage: round2(input.targetPercentage),
+      parentGroupId: input.parentGroupId || null,
+      deductFromParent: Boolean(input.deductFromParent && input.parentGroupId),
+      sortOrder: nextSort,
+      notes: input.notes ?? '',
+      updatedAt: now,
+    };
+    const nextGroups = [...assetGroups, created];
+    setAssetGroups(nextGroups);
+    persistLocal({ assetGroups: nextGroups });
+  };
+
+  const updateAssetGroup = async (id: string, patch: Partial<AssetGroup>) => {
+    if (patch.name && patch.name.trim().toLowerCase() === 'oxygen') {
+      const msg = 'Oxygen cannot be named as an investment category.';
+      setErrorMessage(msg);
+      throw new Error(msg);
+    }
+    ensureOnlineForCloud();
+    const existing = assetGroups.find((g) => g.id === id);
+    if (!existing) return;
+
+    const parentId =
+      patch.parentGroupId !== undefined ? patch.parentGroupId : existing.parentGroupId;
+    const safeParentId = parentId === id ? null : parentId || null;
+    const merged: AssetGroup = {
+      ...existing,
+      ...patch,
+      name: (patch.name ?? existing.name).trim(),
+      targetPercentage: round2(patch.targetPercentage ?? existing.targetPercentage),
+      parentGroupId: safeParentId,
+      deductFromParent: Boolean(
+        (patch.deductFromParent ?? existing.deductFromParent) && safeParentId
+      ),
+      updatedAt: new Date().toISOString(),
+    };
+
+    if (useCloud && supabase && user) {
+      setSyncStatus('syncing');
+      const { data, error } = await supabase
+        .from('asset_groups')
+        .update({
+          name: merged.name,
+          color_hex: merged.colorHex,
+          target_percentage: merged.targetPercentage,
+          parent_group_id: merged.parentGroupId,
+          deduct_from_parent: merged.deductFromParent,
+          notes: merged.notes ?? '',
+        })
+        .eq('id', id)
+        .eq('user_id', user.id)
+        .select('updated_at')
+        .single();
+      if (error) {
+        setSyncStatus('error');
+        setErrorMessage(error.message);
+        throw error;
+      }
+      merged.updatedAt = data.updated_at;
+      setSyncStatus('synced');
+    }
+
+    const nextGroups = assetGroups.map((g) => (g.id === id ? merged : g));
+    setAssetGroups(nextGroups);
+    persistLocal({ assetGroups: nextGroups });
+  };
+
+  const deleteAssetGroup = async (id: string) => {
+    ensureOnlineForCloud();
+    if (useCloud && supabase && user) {
+      setSyncStatus('syncing');
+      const { error } = await supabase
+        .from('asset_groups')
+        .delete()
+        .eq('id', id)
+        .eq('user_id', user.id);
+      if (error) {
+        setSyncStatus('error');
+        setErrorMessage(error.message);
+        throw error;
+      }
+      setSyncStatus('synced');
+    }
+    const nextGroups = assetGroups.filter((g) => g.id !== id);
+    const nextAssets = assets.map((a) => (a.assetGroupId === id ? { ...a, assetGroupId: null } : a));
+    setAssetGroups(nextGroups);
+    setAssets(nextAssets);
+    persistLocal({ assetGroups: nextGroups, assets: nextAssets });
+  };
+
+  // ── DEMAT ACCOUNT (AssetCategory) MUTATIONS ────────────────────────────────
   const addAsset = async (
     input: Omit<AssetCategory, 'id' | 'portfolioId' | 'updatedAt' | 'sortOrder'>
   ) => {
     if (input.name.trim().toLowerCase() === 'oxygen') {
       const msg =
-        'Oxygen cannot be added as an investment asset. Configure Oxygen reserve percentages inside your Bank Accounts or Oxygen Management tab.';
+        'Oxygen cannot be added as an investment asset. Configure Oxygen inside Bank Accounts or Oxygen Management.';
       setErrorMessage(msg);
       throw new Error(msg);
     }
@@ -409,6 +602,7 @@ export const PortfolioProvider: React.FC<{ children: React.ReactNode }> = ({ chi
         .insert({
           user_id: user.id,
           portfolio_id: portfolioId,
+          asset_group_id: input.assetGroupId || null,
           name: input.name.trim(),
           color_hex: input.colorHex,
           target_percentage: round2(input.targetPercentage),
@@ -427,6 +621,7 @@ export const PortfolioProvider: React.FC<{ children: React.ReactNode }> = ({ chi
       const created: AssetCategory = {
         id: data.id,
         portfolioId: data.portfolio_id,
+        assetGroupId: data.asset_group_id ?? null,
         name: data.name,
         colorHex: data.color_hex,
         targetPercentage: Number(data.target_percentage),
@@ -444,6 +639,7 @@ export const PortfolioProvider: React.FC<{ children: React.ReactNode }> = ({ chi
     const created: AssetCategory = {
       id: generateId(),
       portfolioId,
+      assetGroupId: input.assetGroupId || null,
       name: input.name.trim(),
       colorHex: input.colorHex,
       targetPercentage: round2(input.targetPercentage),
@@ -471,6 +667,8 @@ export const PortfolioProvider: React.FC<{ children: React.ReactNode }> = ({ chi
     const merged: AssetCategory = {
       ...existing,
       ...patch,
+      assetGroupId:
+        patch.assetGroupId !== undefined ? patch.assetGroupId : existing.assetGroupId ?? null,
       name: (patch.name ?? existing.name).trim(),
       targetPercentage: round2(patch.targetPercentage ?? existing.targetPercentage),
       investedAmount: round2(patch.investedAmount ?? existing.investedAmount),
@@ -483,6 +681,7 @@ export const PortfolioProvider: React.FC<{ children: React.ReactNode }> = ({ chi
       const { data, error } = await supabase
         .from('asset_categories')
         .update({
+          asset_group_id: merged.assetGroupId,
           name: merged.name,
           color_hex: merged.colorHex,
           target_percentage: merged.targetPercentage,
@@ -539,7 +738,7 @@ export const PortfolioProvider: React.FC<{ children: React.ReactNode }> = ({ chi
   }) => {
     ensureOnlineForCloud();
     const asset = assets.find((a) => a.id === params.assetId);
-    if (!asset) throw new Error('Asset category not found.');
+    if (!asset) throw new Error('Demat account not found.');
 
     let updatedAsset = asset;
     if (params.type === 'ASSET_BUY') {
@@ -882,6 +1081,29 @@ export const PortfolioProvider: React.FC<{ children: React.ReactNode }> = ({ chi
     const periodLabel = customPeriodLabel || (type === 'MOM' ? today.slice(0, 7) : today.slice(0, 4));
     const now = new Date().toISOString();
 
+    const breakdownSource =
+      summary.assetGroups.length > 0
+        ? summary.assetGroups.map((g) => ({
+            assetId: g.id,
+            name: g.name,
+            colorHex: g.colorHex,
+            investedAmount: g.netInvested,
+            currentValue: g.netCurrentValue,
+            targetPercentage: g.targetPercentage,
+            actualPercentage: g.actualPercentage,
+            profitLoss: g.profitLoss,
+          }))
+        : summary.assets.map((a) => ({
+            assetId: a.id,
+            name: a.name,
+            colorHex: a.colorHex,
+            investedAmount: a.investedAmount,
+            currentValue: a.currentValue,
+            targetPercentage: a.targetPercentage,
+            actualPercentage: a.actualPercentage,
+            profitLoss: a.profitLoss,
+          }));
+
     const pSnap: PortfolioSnapshot = {
       id: generateId(),
       snapshotType: type,
@@ -894,16 +1116,7 @@ export const PortfolioProvider: React.FC<{ children: React.ReactNode }> = ({ chi
       totalBankBalance: summary.totalBankBalance,
       totalOxygenReserve: summary.totalOxygenReserve,
       availableBankBalance: summary.availableInvestableBalance,
-      assetBreakdown: summary.assets.map((a) => ({
-        assetId: a.id,
-        name: a.name,
-        colorHex: a.colorHex,
-        investedAmount: a.investedAmount,
-        currentValue: a.currentValue,
-        targetPercentage: a.targetPercentage,
-        actualPercentage: a.actualPercentage,
-        profitLoss: a.profitLoss,
-      })),
+      assetBreakdown: breakdownSource,
       createdAt: now,
     };
 
@@ -1043,7 +1256,6 @@ export const PortfolioProvider: React.FC<{ children: React.ReactNode }> = ({ chi
     persistLocal({ bankSnapshots: nextBs });
   };
 
-  // ── SETTINGS & BACKUP ──────────────────────────────────────────────────────
   const updateSettings = async (patch: Partial<ApplicationSettings>) => {
     const next = { ...settings, ...patch };
     setSettings(next);
@@ -1093,12 +1305,14 @@ export const PortfolioProvider: React.FC<{ children: React.ReactNode }> = ({ chi
       return;
     }
 
+    setAssetGroups(sample.assetGroups);
     setAssets(sample.assets);
     setBanks(sample.banks);
     setTransactions(sample.transactions);
     setPortfolioSnapshots(sample.portfolioSnapshots);
     setBankSnapshots(sample.bankSnapshots);
     persistLocal({
+      assetGroups: sample.assetGroups,
       assets: sample.assets,
       banks: sample.banks,
       transactions: sample.transactions,
@@ -1143,6 +1357,7 @@ export const PortfolioProvider: React.FC<{ children: React.ReactNode }> = ({ chi
       await clearAllData();
       for (const a of parsed.assets) {
         await addAsset({
+          assetGroupId: a.assetGroupId ?? null,
           name: a.name,
           colorHex: a.colorHex,
           targetPercentage: a.targetPercentage,
@@ -1165,17 +1380,20 @@ export const PortfolioProvider: React.FC<{ children: React.ReactNode }> = ({ chi
       return;
     }
 
+    const nextGroups = Array.isArray(parsed.assetGroups) ? parsed.assetGroups : assetGroups;
     const nextAssets = parsed.assets;
     const nextBanks = parsed.banks;
     const nextTxs = Array.isArray(parsed.transactions) ? parsed.transactions : [];
     const nextPs = Array.isArray(parsed.portfolioSnapshots) ? parsed.portfolioSnapshots : [];
     const nextBs = Array.isArray(parsed.bankSnapshots) ? parsed.bankSnapshots : [];
+    setAssetGroups(nextGroups);
     setAssets(nextAssets);
     setBanks(nextBanks);
     setTransactions(nextTxs);
     setPortfolioSnapshots(nextPs);
     setBankSnapshots(nextBs);
     persistLocal({
+      assetGroups: nextGroups,
       assets: nextAssets,
       banks: nextBanks,
       transactions: nextTxs,
@@ -1188,6 +1406,7 @@ export const PortfolioProvider: React.FC<{ children: React.ReactNode }> = ({ chi
     <PortfolioContext.Provider
       value={{
         portfolioId,
+        assetGroups,
         assets,
         banks,
         transactions,
@@ -1201,6 +1420,9 @@ export const PortfolioProvider: React.FC<{ children: React.ReactNode }> = ({ chi
         errorMessage,
         clearError,
         refreshData,
+        addAssetGroup,
+        updateAssetGroup,
+        deleteAssetGroup,
         addAsset,
         updateAsset,
         deleteAsset,

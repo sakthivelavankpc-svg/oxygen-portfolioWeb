@@ -19,12 +19,36 @@ export type TransactionType =
 
 export type SnapshotType = 'MOM' | 'YOY';
 
-export interface AssetCategory {
+/**
+ * Top-level Asset Category (e.g. EQUITY, REIT, BOND, GOLD, US, or custom future categories).
+ * Portfolio Target Allocation % & Rebalancing operate primarily at this level.
+ * Sub-categories like REIT can set parentGroupId = EQUITY & deductFromParent = true
+ * so REIT value is automatically subtracted from Equity's gross demat total (zero double-counting).
+ */
+export interface AssetGroup {
   id: string;
   portfolioId: string;
   name: string;
   colorHex: string;
-  targetPercentage: number; // 0 to 100
+  targetPercentage: number; // Portfolio target allocation % (0..100)
+  parentGroupId?: string | null;
+  deductFromParent: boolean;
+  sortOrder: number;
+  notes?: string;
+  updatedAt: string;
+}
+
+/**
+ * Individual Demat Account / Holding belonging to an AssetGroup (e.g. APPA ANGEL, PGINVIT, APPA BOND).
+ * `targetPercentage` represents this Demat Account's desired Share % WITHIN its Asset Category (0..100).
+ */
+export interface AssetCategory {
+  id: string;
+  portfolioId: string;
+  assetGroupId?: string | null;
+  name: string;
+  colorHex: string;
+  targetPercentage: number; // Target share % within its Asset Category (0..100)
   investedAmount: number; // INR rupees (2 decimal precision)
   currentValue: number; // INR rupees (2 decimal precision)
   sortOrder: number;
@@ -33,11 +57,33 @@ export interface AssetCategory {
 }
 
 export interface ComputedAssetMetrics extends AssetCategory {
-  actualPercentage: number;
-  allocationDifference: number; // actual - target
-  profitLoss: number; // currentValue - investedAmount
-  returnPercentage: number; // (profitLoss / investedAmount) * 100
-  rebalanceAmount: number; // targetValue - currentValue (+ means buy, - means trim)
+  groupName: string;
+  actualPercentage: number; // % of total portfolio
+  allocationDifference: number;
+  categorySharePercentage: number; // Actual share % within its Asset Category
+  categoryShareDifference: number; // categorySharePercentage - targetPercentage
+  categoryRebalanceAmount: number; // Add/Trim INR to reach target share % within its category
+  profitLoss: number;
+  returnPercentage: number;
+  rebalanceAmount: number;
+}
+
+export interface ComputedAssetGroupMetrics extends AssetGroup {
+  parentGroupName?: string | null;
+  grossInvested: number; // Raw sum of demat accounts assigned to this category
+  grossCurrentValue: number;
+  deductedInvested: number; // Sub-category invested deducted (e.g. REIT deducted from EQUITY)
+  deductedCurrentValue: number; // Sub-category current value deducted (e.g. REIT deducted from EQUITY)
+  deductedChildNames: string[];
+  netInvested: number; // grossInvested - deductedInvested (clamped >= 0)
+  netCurrentValue: number; // grossCurrentValue - deductedCurrentValue (clamped >= 0)
+  profitLoss: number; // netCurrentValue - netInvested
+  returnPercentage: number;
+  actualPercentage: number; // netCurrentValue / totalPortfolioValue * 100
+  allocationDifference: number; // actualPercentage - targetPercentage
+  rebalanceAmount: number; // (totalPortfolioValue * target% / 100) - netCurrentValue
+  dematTargetShareSum: number; // Sum of target share % across demat accounts inside this category
+  accounts: ComputedAssetMetrics[];
 }
 
 export interface BankAccount {
@@ -83,8 +129,8 @@ export interface AssetSnapshotItem {
 export interface PortfolioSnapshot {
   id: string;
   snapshotType: SnapshotType;
-  periodLabel: string; // 'YYYY-MM' for MOM, 'YYYY' for YOY
-  snapshotDate: string; // 'YYYY-MM-DD'
+  periodLabel: string;
+  snapshotDate: string;
   totalInvested: number;
   totalCurrentValue: number;
   totalProfitLoss: number;
@@ -137,7 +183,8 @@ export interface PortfolioSummary {
   totalOxygenReserve: number;
   availableInvestableBalance: number;
   effectiveOxygenPercentage: number;
-  combinedNetWorth: number; // totalCurrentValue + totalBankBalance (Oxygen is inside bank balance — NEVER double-counted!)
+  combinedNetWorth: number;
+  assetGroups: ComputedAssetGroupMetrics[];
   assets: ComputedAssetMetrics[];
   banks: ComputedBankMetrics[];
 }

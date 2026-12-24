@@ -35,16 +35,50 @@ interface DashboardPageProps {
 export const DashboardPage: React.FC<DashboardPageProps> = ({ onNavigate }) => {
   const { summary, transactions, settings, banks, assets } = usePortfolio();
   const showPaise = settings.showPaise;
+  const hasGroups = summary.assetGroups.length > 0;
 
-  const targetChartData = summary.assets
+  const displayItems = hasGroups
+    ? summary.assetGroups.map((g) => ({
+        id: g.id,
+        name: g.name,
+        colorHex: g.colorHex,
+        targetPercentage: g.targetPercentage,
+        actualPercentage: g.actualPercentage,
+        allocationDifference: g.allocationDifference,
+        investedAmount: g.netInvested,
+        currentValue: g.netCurrentValue,
+        profitLoss: g.profitLoss,
+        returnPercentage: g.returnPercentage,
+        deductionNote:
+          g.deductedCurrentValue > 0
+            ? `Gross ${formatINR(g.grossCurrentValue, false)} − ${g.deductedChildNames.join(', ')} ${formatINR(g.deductedCurrentValue, false)}`
+            : g.deductFromParent && g.parentGroupName
+            ? `Sub-category of ${g.parentGroupName}`
+            : `${g.accounts.length} demat account${g.accounts.length === 1 ? '' : 's'}`,
+      }))
+    : summary.assets.map((a) => ({
+        id: a.id,
+        name: a.name,
+        colorHex: a.colorHex,
+        targetPercentage: a.targetPercentage,
+        actualPercentage: a.actualPercentage,
+        allocationDifference: a.allocationDifference,
+        investedAmount: a.investedAmount,
+        currentValue: a.currentValue,
+        profitLoss: a.profitLoss,
+        returnPercentage: a.returnPercentage,
+        deductionNote: '',
+      }));
+
+  const targetChartData = displayItems
     .filter((a) => a.targetPercentage > 0)
     .map((a) => ({ name: a.name, value: a.targetPercentage, color: a.colorHex }));
 
-  const actualChartData = summary.assets
+  const actualChartData = displayItems
     .filter((a) => a.currentValue > 0)
     .map((a) => ({ name: a.name, value: a.currentValue, color: a.colorHex }));
 
-  const targetVsActualData = summary.assets.map((a) => ({
+  const targetVsActualData = displayItems.map((a) => ({
     name: a.name.length > 10 ? `${a.name.slice(0, 9)}…` : a.name,
     Target: a.targetPercentage,
     Actual: a.actualPercentage,
@@ -55,7 +89,6 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({ onNavigate }) => {
 
   return (
     <div className="space-y-5">
-      {/* Hero Portfolio Card — Iconic Oxygen Portfolio Royal Blue + Yellow/Gold Numerals */}
       <div className="grid gap-4 lg:grid-cols-12">
         <div className="oxygen-hero-card rounded-3xl p-5 text-white shadow-lg sm:p-6 lg:col-span-7">
           <div className="flex flex-wrap items-center justify-between gap-2 border-b border-white/15 pb-3">
@@ -115,7 +148,7 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({ onNavigate }) => {
               className="btn-orange flex-1 sm:flex-none"
             >
               <PlusCircle className="h-4 w-4" />
-              Update Assets
+              Manage Categories &amp; Demats
             </button>
             <button
               type="button"
@@ -136,7 +169,6 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({ onNavigate }) => {
           </div>
         </div>
 
-        {/* Bank Cash & Oxygen Emergency Reserve Summary (Zero Double-Counting) */}
         <div className="grid gap-3 sm:grid-cols-3 lg:col-span-5 lg:grid-cols-1">
           <div className="card-surface flex items-center justify-between p-4">
             <div>
@@ -190,11 +222,12 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({ onNavigate }) => {
         </div>
       </div>
 
-      {/* Side-by-Side Target vs Current Doughnut Charts + Target vs Actual Bar Chart */}
       <div className="grid gap-4 lg:grid-cols-12">
         <div className="card-surface p-5 lg:col-span-6">
           <div className="mb-3 flex items-center justify-between">
-            <h2 className="text-sm font-bold text-slate-900">Target vs Current Allocation</h2>
+            <h2 className="text-sm font-bold text-slate-900">
+              Asset Category Allocation (Target vs Current)
+            </h2>
             <span
               className={`rounded-full px-2.5 py-0.5 text-[11px] font-semibold ${
                 summary.isTargetValid
@@ -206,10 +239,10 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({ onNavigate }) => {
             </span>
           </div>
 
-          {summary.assets.length === 0 ? (
+          {displayItems.length === 0 ? (
             <div className="flex h-48 flex-col items-center justify-center text-center text-sm text-slate-500">
               <Layers className="mb-2 h-8 w-8 text-slate-300" />
-              No investment assets yet. Add categories in Asset Management.
+              No asset categories yet. Add categories in Asset Management.
             </div>
           ) : (
             <>
@@ -253,9 +286,7 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({ onNavigate }) => {
                             <Cell key={entry.name} fill={entry.color} />
                           ))}
                         </Pie>
-                        <Tooltip
-                          formatter={(val: number) => formatINR(Number(val), showPaise)}
-                        />
+                        <Tooltip formatter={(val: number) => formatINR(Number(val), showPaise)} />
                       </PieChart>
                     </ResponsiveContainer>
                   </div>
@@ -264,7 +295,7 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({ onNavigate }) => {
               </div>
 
               <div className="mt-4 flex flex-wrap justify-center gap-x-4 gap-y-1.5">
-                {summary.assets.map((a) => (
+                {displayItems.map((a) => (
                   <div key={a.id} className="flex items-center gap-1.5 text-xs text-slate-600">
                     <span
                       className="h-2.5 w-2.5 rounded-full"
@@ -280,7 +311,7 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({ onNavigate }) => {
 
         <div className="card-surface p-5 lg:col-span-6">
           <div className="mb-3 flex items-center justify-between">
-            <h2 className="text-sm font-bold text-slate-900">Target % vs Actual % Comparison</h2>
+            <h2 className="text-sm font-bold text-slate-900">Category Target % vs Actual %</h2>
             <TrendingUp className="h-4 w-4 text-blue-700" />
           </div>
           <div className="h-56 w-full">
@@ -299,38 +330,37 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({ onNavigate }) => {
         </div>
       </div>
 
-      {/* Asset-wise Allocation Progress Bars + Bank Account Summary */}
       <div className="grid gap-4 lg:grid-cols-12">
         <div className="card-surface p-5 lg:col-span-7">
           <div className="mb-4 flex items-center justify-between">
-            <h2 className="text-sm font-bold text-slate-900">Asset-Wise Portfolio Breakdown</h2>
+            <h2 className="text-sm font-bold text-slate-900">Category-Wise Portfolio Breakdown</h2>
             <button
               type="button"
               onClick={() => onNavigate('portfolio')}
               className="text-xs font-semibold text-blue-700 hover:underline"
             >
-              View All
+              Rebalance &amp; Demats
             </button>
           </div>
 
           <div className="space-y-3.5">
-            {summary.assets.map((asset) => {
-              const barWidth = Math.min(100, Math.max(6, asset.actualPercentage));
-              const isOverweight = asset.allocationDifference > 0.5;
-              const isUnderweight = asset.allocationDifference < -0.5;
+            {displayItems.map((item) => {
+              const barWidth = Math.min(100, Math.max(6, item.actualPercentage));
+              const isOverweight = item.allocationDifference > 0.5;
+              const isUnderweight = item.allocationDifference < -0.5;
               return (
-                <div key={asset.id} className="space-y-1">
+                <div key={item.id} className="space-y-1">
                   <div className="relative overflow-hidden rounded-xl border border-blue-600/30 bg-blue-50/70">
                     <div
                       className="absolute inset-y-0 left-0 opacity-85 transition-all duration-300"
-                      style={{ width: `${barWidth}%`, backgroundColor: asset.colorHex }}
+                      style={{ width: `${barWidth}%`, backgroundColor: item.colorHex }}
                     />
                     <div className="relative z-10 grid grid-cols-12 items-center gap-1 px-3 py-2.5 text-xs sm:text-sm">
-                      <span className="col-span-4 truncate font-bold text-slate-900 drop-shadow-sm">
-                        {asset.name}
+                      <span className="col-span-4 truncate font-bold text-slate-900">
+                        {item.name}
                       </span>
                       <span className="col-span-2 text-center font-semibold text-slate-800">
-                        {asset.targetPercentage.toFixed(0)}%
+                        {item.targetPercentage.toFixed(0)}%
                       </span>
                       <span
                         className={`col-span-2 text-center font-extrabold ${
@@ -341,33 +371,26 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({ onNavigate }) => {
                             : 'text-emerald-800'
                         }`}
                       >
-                        {asset.actualPercentage.toFixed(1)}%
+                        {item.actualPercentage.toFixed(1)}%
                       </span>
                       <span className="col-span-4 text-right font-extrabold text-slate-900">
-                        {formatINR(asset.currentValue, false)}
+                        {formatINR(item.currentValue, false)}
                       </span>
                     </div>
                   </div>
                   <div className="flex flex-wrap items-center justify-between px-1 text-[11px] text-slate-500">
                     <span>
-                      Invested: {formatINR(asset.investedAmount, false)} | P&amp;L:{' '}
+                      Invested: {formatINR(item.investedAmount, false)} | P&amp;L:{' '}
                       <strong
-                        className={asset.profitLoss >= 0 ? 'text-emerald-700' : 'text-red-600'}
+                        className={item.profitLoss >= 0 ? 'text-emerald-700' : 'text-red-600'}
                       >
-                        {formatSignedINR(asset.profitLoss, false)} (
-                        {formatPercent(asset.returnPercentage, true)})
+                        {formatSignedINR(item.profitLoss, false)} (
+                        {formatPercent(item.returnPercentage, true)})
                       </strong>
                     </span>
-                    <span>
-                      Diff:{' '}
-                      <strong
-                        className={
-                          asset.allocationDifference > 0 ? 'text-red-600' : 'text-blue-700'
-                        }
-                      >
-                        {formatPercent(asset.allocationDifference, true)}
-                      </strong>
-                    </span>
+                    {item.deductionNote && (
+                      <span className="font-medium text-blue-700">{item.deductionNote}</span>
+                    )}
                   </div>
                 </div>
               );
@@ -375,7 +398,6 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({ onNavigate }) => {
           </div>
         </div>
 
-        {/* Bank Account Summary Cards */}
         <div className="card-surface p-5 lg:col-span-5">
           <div className="mb-4 flex items-center justify-between">
             <h2 className="text-sm font-bold text-slate-900">Bank Accounts &amp; Oxygen Split</h2>
@@ -433,7 +455,6 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({ onNavigate }) => {
         </div>
       </div>
 
-      {/* Recent Transactions */}
       <div className="card-surface p-5">
         <div className="mb-3 flex items-center justify-between">
           <h2 className="text-sm font-bold text-slate-900">Recent Transactions</h2>
