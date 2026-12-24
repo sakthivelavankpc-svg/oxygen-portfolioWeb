@@ -11,6 +11,7 @@ import {
   DematInvestmentAllocation,
   InvestmentSplitMode,
   NewInvestmentPlan,
+  OxygenAllocationMode,
   PortfolioSnapshot,
   PortfolioSummary,
   SnapshotGrowthPoint,
@@ -75,16 +76,62 @@ export function maskAccountNumber(identifier: string, shouldMask: boolean): stri
 
 export function calculateBankMetrics(bank: BankAccount): ComputedBankMetrics {
   const balancePaise = toPaise(bank.currentBalance);
-  const clampedPct = Math.min(100, Math.max(0, round2(bank.oxygenReservePercentage)));
-  const reservePaise = balancePaise > 0 ? Math.round((balancePaise * clampedPct) / 100) : 0;
+  const mode: OxygenAllocationMode = bank.oxygenMode === 'amount' ? 'amount' : 'percent';
+
+  let reservePaise = 0;
+  let effectivePct = 0;
+
+  if (mode === 'amount' && typeof bank.oxygenFixedAmount === 'number') {
+    const requestedPaise = Math.max(0, toPaise(bank.oxygenFixedAmount));
+    reservePaise = balancePaise > 0 ? Math.min(balancePaise, requestedPaise) : 0;
+    effectivePct = balancePaise > 0 ? round2((reservePaise / balancePaise) * 100) : 0;
+  } else {
+    effectivePct = Math.min(100, Math.max(0, round2(bank.oxygenReservePercentage)));
+    reservePaise = balancePaise > 0 ? Math.round((balancePaise * effectivePct) / 100) : 0;
+  }
+
   const availablePaise = balancePaise - reservePaise;
 
   return {
     ...bank,
+    oxygenMode: mode,
+    oxygenFixedAmount:
+      mode === 'amount' ? fromPaise(reservePaise) : bank.oxygenFixedAmount,
     currentBalance: fromPaise(balancePaise),
-    oxygenReservePercentage: clampedPct,
+    oxygenReservePercentage: effectivePct,
     oxygenReserveAmount: fromPaise(reservePaise),
     availableBalance: fromPaise(availablePaise),
+  };
+}
+
+function computeNetWorthOxygenMetrics(
+  combinedNetWorthPaise: number,
+  totalOxygenPaise: number,
+  oxygenConfig: { mode: OxygenAllocationMode; targetPercent: number; targetAmount: number }
+) {
+  let targetPaise = 0;
+  if (oxygenConfig.mode === 'amount') {
+    targetPaise = Math.max(0, toPaise(oxygenConfig.targetAmount));
+  } else {
+    const pct = Math.min(100, Math.max(0, round2(oxygenConfig.targetPercent)));
+    targetPaise =
+      combinedNetWorthPaise > 0 ? Math.round((combinedNetWorthPaise * pct) / 100) : 0;
+  }
+
+  const oxygenTargetNetWorthPercent =
+    combinedNetWorthPaise > 0
+      ? round2((targetPaise / combinedNetWorthPaise) * 100)
+      : oxygenConfig.mode === 'percent'
+        ? round2(oxygenConfig.targetPercent)
+        : 0;
+  const oxygenActualNetWorthPercent =
+    combinedNetWorthPaise > 0 ? round2((totalOxygenPaise / combinedNetWorthPaise) * 100) : 0;
+
+  return {
+    oxygenTargetAmount: fromPaise(targetPaise),
+    oxygenTargetNetWorthPercent,
+    oxygenActualNetWorthPercent,
+    oxygenGapAmount: fromPaise(totalOxygenPaise - targetPaise),
   };
 }
 
@@ -134,7 +181,12 @@ export function inferGroupIdForAccount(
 export function calculatePortfolioSummary(
   assets: AssetCategory[],
   banks: BankAccount[],
-  assetGroups: AssetGroup[] = []
+  assetGroups: AssetGroup[] = [],
+  oxygenConfig: {
+    mode: OxygenAllocationMode;
+    targetPercent: number;
+    targetAmount: number;
+  } = { mode: 'percent', targetPercent: 10, targetAmount: 0 }
 ): PortfolioSummary {
   const investmentAccounts = assets.filter(
     (a) => a.name.trim().toLowerCase() !== 'oxygen'
@@ -213,6 +265,11 @@ export function calculatePortfolioSummary(
       availableInvestableBalance: fromPaise(totalAvailablePaise),
       effectiveOxygenPercentage,
       combinedNetWorth: fromPaise(totalCurrentPaise + totalBankPaise),
+      ...computeNetWorthOxygenMetrics(
+        totalCurrentPaise + totalBankPaise,
+        totalOxygenPaise,
+        oxygenConfig
+      ),
       assetGroups: [],
       assets: computedAssets,
       banks: computedBanks,
@@ -398,6 +455,11 @@ export function calculatePortfolioSummary(
     availableInvestableBalance: fromPaise(totalAvailablePaise),
     effectiveOxygenPercentage,
     combinedNetWorth: fromPaise(totalCurrentPaise + totalBankPaise),
+    ...computeNetWorthOxygenMetrics(
+      totalCurrentPaise + totalBankPaise,
+      totalOxygenPaise,
+      oxygenConfig
+    ),
     assetGroups: computedGroups,
     assets: allComputedAssets,
     banks: computedBanks,

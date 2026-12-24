@@ -19,7 +19,7 @@ import {
   Tooltip,
   Legend,
 } from 'recharts';
-import { ComputedBankMetrics } from '../types';
+import { ComputedBankMetrics, OxygenAllocationMode } from '../types';
 import { usePortfolio } from '../context/PortfolioContext';
 import { formatINR, formatPercent, maskAccountNumber } from '../lib/finance';
 import { ConfirmModal } from '../components/ConfirmModal';
@@ -43,7 +43,9 @@ export const BankAccountsPage: React.FC = () => {
   const [accountIdentifier, setAccountIdentifier] = useState('');
   const [openingBalance, setOpeningBalance] = useState('0');
   const [currentBalance, setCurrentBalance] = useState('0');
+  const [oxygenMode, setOxygenMode] = useState<OxygenAllocationMode>('percent');
   const [oxygenPct, setOxygenPct] = useState('20');
+  const [oxygenFixedAmt, setOxygenFixedAmt] = useState('0');
 
   // Deposit / Withdrawal Modal
   const [cashBank, setCashBank] = useState<ComputedBankMetrics | null>(null);
@@ -74,7 +76,9 @@ export const BankAccountsPage: React.FC = () => {
     setAccountIdentifier('');
     setOpeningBalance('0');
     setCurrentBalance('0');
+    setOxygenMode('percent');
     setOxygenPct('20');
+    setOxygenFixedAmt('0');
     setFormOpen(true);
   };
 
@@ -85,7 +89,9 @@ export const BankAccountsPage: React.FC = () => {
     setAccountIdentifier(b.accountIdentifier);
     setOpeningBalance(String(b.openingBalance));
     setCurrentBalance(String(b.currentBalance));
+    setOxygenMode(b.oxygenMode === 'amount' ? 'amount' : 'percent');
     setOxygenPct(String(b.oxygenReservePercentage));
+    setOxygenFixedAmt(String(b.oxygenReserveAmount));
     setFormOpen(true);
   };
 
@@ -94,6 +100,7 @@ export const BankAccountsPage: React.FC = () => {
     const openVal = Number(openingBalance) || 0;
     const currVal = editingId ? Number(currentBalance) || 0 : Number(currentBalance || openingBalance) || 0;
     const oxVal = Math.min(100, Math.max(0, Number(oxygenPct) || 0));
+    const oxFixed = Math.max(0, Number(oxygenFixedAmt) || 0);
 
     if (editingId) {
       await updateBankAccount(editingId, {
@@ -102,7 +109,9 @@ export const BankAccountsPage: React.FC = () => {
         accountIdentifier,
         openingBalance: openVal,
         currentBalance: currVal,
+        oxygenMode,
         oxygenReservePercentage: oxVal,
+        oxygenFixedAmount: oxygenMode === 'amount' ? oxFixed : undefined,
       });
     } else {
       await addBankAccount({
@@ -111,7 +120,9 @@ export const BankAccountsPage: React.FC = () => {
         accountIdentifier,
         openingBalance: openVal,
         currentBalance: currVal,
+        oxygenMode,
         oxygenReservePercentage: oxVal,
+        oxygenFixedAmount: oxygenMode === 'amount' ? oxFixed : undefined,
       });
     }
     setFormOpen(false);
@@ -441,19 +452,54 @@ export const BankAccountsPage: React.FC = () => {
                   />
                 </div>
                 <div>
-                  <label className="mb-1 block text-xs font-semibold text-slate-700">
-                    Oxygen Reserve %
-                  </label>
-                  <input
-                    type="number"
-                    step="0.5"
-                    min="0"
-                    max="100"
-                    required
-                    value={oxygenPct}
-                    onChange={(e) => setOxygenPct(e.target.value)}
-                    className="w-full rounded-xl border border-slate-200 px-3 py-2.5 text-sm focus:border-blue-600 focus:outline-none"
-                  />
+                  <div className="mb-1 flex items-center justify-between">
+                    <label className="text-xs font-semibold text-slate-700">
+                      Oxygen ({oxygenMode === 'amount' ? '₹' : '%'})
+                    </label>
+                    <div className="inline-flex rounded-lg border border-slate-200 bg-slate-50 p-0.5 text-[10px] font-bold">
+                      <button
+                        type="button"
+                        onClick={() => setOxygenMode('percent')}
+                        className={`rounded px-1.5 py-0.5 ${
+                          oxygenMode === 'percent' ? 'bg-cyan-600 text-white' : 'text-slate-600'
+                        }`}
+                      >
+                        %
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setOxygenMode('amount')}
+                        className={`rounded px-1.5 py-0.5 ${
+                          oxygenMode === 'amount' ? 'bg-cyan-600 text-white' : 'text-slate-600'
+                        }`}
+                      >
+                        ₹
+                      </button>
+                    </div>
+                  </div>
+                  {oxygenMode === 'percent' ? (
+                    <input
+                      type="number"
+                      step="0.5"
+                      min="0"
+                      max="100"
+                      required
+                      value={oxygenPct}
+                      onChange={(e) => setOxygenPct(e.target.value)}
+                      className="w-full rounded-xl border border-slate-200 px-3 py-2.5 text-sm focus:border-blue-600 focus:outline-none"
+                    />
+                  ) : (
+                    <input
+                      type="number"
+                      step="100"
+                      min="0"
+                      required
+                      value={oxygenFixedAmt}
+                      onChange={(e) => setOxygenFixedAmt(e.target.value)}
+                      placeholder="e.g. 50000"
+                      className="w-full rounded-xl border border-slate-200 px-3 py-2.5 text-sm focus:border-blue-600 focus:outline-none"
+                    />
+                  )}
                 </div>
               </div>
 

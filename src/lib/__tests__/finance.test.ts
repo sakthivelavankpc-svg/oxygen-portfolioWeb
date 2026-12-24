@@ -389,3 +389,68 @@ describe('New Monthly Investment Split & Retention Analysis', () => {
     expect(report.shouldWarn).toBe(true);
   });
 });
+
+
+describe('Net Worth Oxygen Target & Per-Bank Amount/Percent Allocation', () => {
+  it('calculates Oxygen target from Total Net Worth (% and fixed ₹) and supports per-bank fixed ₹ reserves', () => {
+    const groups = [
+      { id: 'g-eq', portfolioId: 'p1', name: 'EQUITY', colorHex: '#4F86F7', targetPercentage: 100, deductFromParent: false, sortOrder: 1, updatedAt: '' },
+    ];
+    const assets = [
+      { id: 'a1', portfolioId: 'p1', assetGroupId: 'g-eq', name: 'APPA ANGEL', colorHex: '#4F86F7', targetPercentage: 100, investedAmount: 2000000, currentValue: 2500000, sortOrder: 1, updatedAt: '' },
+    ];
+    const banks = [
+      {
+        id: 'b1',
+        bankName: 'SBI',
+        displayName: 'SBI Salary',
+        accountIdentifier: '1234',
+        openingBalance: 300000,
+        currentBalance: 300000,
+        oxygenReservePercentage: 0,
+        oxygenMode: 'amount' as const,
+        oxygenFixedAmount: 150000,
+        isActive: true,
+        updatedAt: '',
+      },
+      {
+        id: 'b2',
+        bankName: 'HDFC',
+        displayName: 'HDFC Savings',
+        accountIdentifier: '5678',
+        openingBalance: 200000,
+        currentBalance: 200000,
+        oxygenReservePercentage: 25,
+        oxygenMode: 'percent' as const,
+        isActive: true,
+        updatedAt: '',
+      },
+    ];
+
+    // Total Net Worth = 25,00,000 (Portfolio) + 5,00,000 (Banks) = 30,00,000
+    // 10% of Total Net Worth = 3,00,000 target
+    // Bank Oxygen = 1,50,000 (SBI fixed) + 50,000 (HDFC 25%) = 2,00,000 -> Gap = -1,00,000
+    const s1 = calculatePortfolioSummary(assets, banks, groups, {
+      mode: 'percent',
+      targetPercent: 10,
+      targetAmount: 0,
+    });
+    expect(s1.combinedNetWorth).toBe(3000000);
+    expect(s1.oxygenTargetAmount).toBe(300000);
+    expect(s1.totalOxygenReserve).toBe(200000);
+    expect(s1.oxygenGapAmount).toBe(-100000);
+    expect(s1.banks[0].oxygenReserveAmount).toBe(150000);
+    expect(s1.banks[0].oxygenReservePercentage).toBe(50);
+    expect(s1.banks[1].oxygenReserveAmount).toBe(50000);
+
+    // Fixed ₹ Target mode: ₹1,80,000 -> Surplus = +₹20,000, Target % of NW = 6%
+    const s2 = calculatePortfolioSummary(assets, banks, groups, {
+      mode: 'amount',
+      targetPercent: 10,
+      targetAmount: 180000,
+    });
+    expect(s2.oxygenTargetAmount).toBe(180000);
+    expect(s2.oxygenTargetNetWorthPercent).toBe(6);
+    expect(s2.oxygenGapAmount).toBe(20000);
+  });
+});

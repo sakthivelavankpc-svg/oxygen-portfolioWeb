@@ -24,6 +24,8 @@ export type DataRetentionYears = 0 | 1 | 2;
 
 export type InvestmentSplitMode = 'target_split' | 'smart_rebalance';
 
+export type OxygenAllocationMode = 'percent' | 'amount';
+
 /**
  * Top-level Asset Category (e.g. EQUITY, REIT, BOND, GOLD, US, or custom future categories).
  * Portfolio Target Allocation % & Rebalancing operate primarily at this level.
@@ -149,6 +151,8 @@ export interface BankAccount {
   openingBalance: number;
   currentBalance: number;
   oxygenReservePercentage: number; // 0 to 100
+  oxygenMode?: OxygenAllocationMode; // 'percent' (default) or 'amount'
+  oxygenFixedAmount?: number; // Exact INR when oxygenMode === 'amount'
   isActive: boolean;
   updatedAt: string;
 }
@@ -227,6 +231,9 @@ export interface ApplicationSettings {
   themeMode: 'light' | 'dark';
   dataRetentionYears: DataRetentionYears;
   autoDeleteOldData: boolean;
+  oxygenTargetMode: OxygenAllocationMode;
+  oxygenTargetPercent: number;
+  oxygenTargetAmount: number;
 }
 
 export interface PortfolioSummary {
@@ -241,6 +248,10 @@ export interface PortfolioSummary {
   availableInvestableBalance: number;
   effectiveOxygenPercentage: number;
   combinedNetWorth: number;
+  oxygenTargetAmount: number;
+  oxygenTargetNetWorthPercent: number;
+  oxygenActualNetWorthPercent: number;
+  oxygenGapAmount: number;
   assetGroups: ComputedAssetGroupMetrics[];
   assets: ComputedAssetMetrics[];
   banks: ComputedBankMetrics[];

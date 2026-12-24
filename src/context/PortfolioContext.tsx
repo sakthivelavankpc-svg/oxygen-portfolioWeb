@@ -8,6 +8,7 @@ import {
   PortfolioSnapshot,
   PortfolioSummary,
   DataRetentionYears,
+  OxygenAllocationMode,
   SnapshotType,
   StorageRetentionReport,
   TransactionRecord,
@@ -127,10 +128,83 @@ const DEFAULT_SETTINGS: ApplicationSettings = {
   themeMode: 'light',
   dataRetentionYears: 2,
   autoDeleteOldData: false,
+  oxygenTargetMode: 'percent',
+  oxygenTargetPercent: 10,
+  oxygenTargetAmount: 0,
 };
 
 const LOCAL_STORAGE_KEY = 'oxygen_portfolio_local_store_v2';
 const RETENTION_PREFS_KEY = 'oxygen_portfolio_retention_v1';
+const OXYGEN_PREFS_KEY = 'oxygen_portfolio_oxygen_prefs_v1';
+const BANK_OXYGEN_MODES_KEY = 'oxygen_portfolio_bank_oxygen_modes_v1';
+
+interface BankOxygenOverride {
+  oxygenMode: OxygenAllocationMode;
+  oxygenFixedAmount?: number;
+}
+
+function readOxygenPrefs(): {
+  oxygenTargetMode: OxygenAllocationMode;
+  oxygenTargetPercent: number;
+  oxygenTargetAmount: number;
+} {
+  try {
+    const raw = localStorage.getItem(OXYGEN_PREFS_KEY);
+    if (raw) {
+      const parsed = JSON.parse(raw) as {
+        oxygenTargetMode?: string;
+        oxygenTargetPercent?: number;
+        oxygenTargetAmount?: number;
+      };
+      return {
+        oxygenTargetMode: parsed.oxygenTargetMode === 'amount' ? 'amount' : 'percent',
+        oxygenTargetPercent:
+          typeof parsed.oxygenTargetPercent === 'number' && Number.isFinite(parsed.oxygenTargetPercent)
+            ? Math.min(100, Math.max(0, parsed.oxygenTargetPercent))
+            : 10,
+        oxygenTargetAmount:
+          typeof parsed.oxygenTargetAmount === 'number' && Number.isFinite(parsed.oxygenTargetAmount)
+            ? Math.max(0, parsed.oxygenTargetAmount)
+            : 0,
+      };
+    }
+  } catch {
+    // Fallback
+  }
+  return { oxygenTargetMode: 'percent', oxygenTargetPercent: 10, oxygenTargetAmount: 0 };
+}
+
+function saveOxygenPrefs(prefs: {
+  oxygenTargetMode: OxygenAllocationMode;
+  oxygenTargetPercent: number;
+  oxygenTargetAmount: number;
+}): void {
+  try {
+    localStorage.setItem(OXYGEN_PREFS_KEY, JSON.stringify(prefs));
+  } catch {
+    // Ignore
+  }
+}
+
+function readBankOxygenModes(): Record<string, BankOxygenOverride> {
+  try {
+    const raw = localStorage.getItem(BANK_OXYGEN_MODES_KEY);
+    if (raw) return JSON.parse(raw) as Record<string, BankOxygenOverride>;
+  } catch {
+    // Fallback
+  }
+  return {};
+}
+
+function saveBankOxygenMode(bankId: string, override: BankOxygenOverride): void {
+  try {
+    const map = readBankOxygenModes();
+    map[bankId] = override;
+    localStorage.setItem(BANK_OXYGEN_MODES_KEY, JSON.stringify(map));
+  } catch {
+    // Ignore
+  }
+}
 
 function readRetentionPrefs(): { dataRetentionYears: DataRetentionYears; autoDeleteOldData: boolean } {
   try {
@@ -225,6 +299,7 @@ export const PortfolioProvider: React.FC<{ children: React.ReactNode }> = ({ chi
   const [settings, setSettings] = useState<ApplicationSettings>(() => ({
     ...DEFAULT_SETTINGS,
     ...readRetentionPrefs(),
+    ...readOxygenPrefs(),
   }));
   const [retentionNotice, setRetentionNotice] = useState<string | null>(null);
   const [autoPurgeRan, setAutoPurgeRan] = useState<boolean>(false);
@@ -401,18 +476,24 @@ export const PortfolioProvider: React.FC<{ children: React.ReactNode }> = ({ chi
         }))
       );
 
+      const bankOverrides = readBankOxygenModes();
       setBanks(
-        (banksRes.data ?? []).map((row) => ({
-          id: row.id,
-          bankName: row.bank_name,
-          displayName: row.display_name,
-          accountIdentifier: row.account_identifier ?? '',
-          openingBalance: Number(row.opening_balance),
-          currentBalance: Number(row.current_balance),
-          oxygenReservePercentage: Number(row.oxygen_reserve_percentage),
-          isActive: Boolean(row.is_active),
-          updatedAt: row.updated_at,
-        }))
+        (banksRes.data ?? []).map((row) => {
+          const ov = bankOverrides[row.id];
+          return {
+            id: row.id,
+            bankName: row.bank_name,
+            displayName: row.display_name,
+            accountIdentifier: row.account_identifier ?? '',
+            openingBalance: Number(row.opening_balance),
+            currentBalance: Number(row.current_balance),
+            oxygenReservePercentage: Number(row.oxygen_reserve_percentage),
+            oxygenMode: ov?.oxygenMode ?? 'percent',
+            oxygenFixedAmount: ov?.oxygenFixedAmount,
+            isActive: Boolean(row.is_active),
+            updatedAt: row.updated_at,
+          };
+        })
       );
 
       setTransactions(
@@ -464,6 +545,7 @@ export const PortfolioProvider: React.FC<{ children: React.ReactNode }> = ({ chi
 
       if (setRes.data) {
         const retPrefs = readRetentionPrefs();
+        const oxPrefs = readOxygenPrefs();
         setSettings({
           maskAccountNumbers: Boolean(setRes.data.mask_account_numbers),
           showPaise: Boolean(setRes.data.show_paise),
@@ -471,6 +553,9 @@ export const PortfolioProvider: React.FC<{ children: React.ReactNode }> = ({ chi
           themeMode: setRes.data.theme_mode === 'dark' ? 'dark' : 'light',
           dataRetentionYears: retPrefs.dataRetentionYears,
           autoDeleteOldData: retPrefs.autoDeleteOldData,
+          oxygenTargetMode: oxPrefs.oxygenTargetMode,
+          oxygenTargetPercent: oxPrefs.oxygenTargetPercent,
+          oxygenTargetAmount: oxPrefs.oxygenTargetAmount,
         });
       }
 
@@ -488,8 +573,20 @@ export const PortfolioProvider: React.FC<{ children: React.ReactNode }> = ({ chi
   }, [refreshData]);
 
   const summary = useMemo(
-    () => calculatePortfolioSummary(assets, banks, assetGroups),
-    [assets, banks, assetGroups]
+    () =>
+      calculatePortfolioSummary(assets, banks, assetGroups, {
+        mode: settings.oxygenTargetMode,
+        targetPercent: settings.oxygenTargetPercent,
+        targetAmount: settings.oxygenTargetAmount,
+      }),
+    [
+      assets,
+      banks,
+      assetGroups,
+      settings.oxygenTargetMode,
+      settings.oxygenTargetPercent,
+      settings.oxygenTargetAmount,
+    ]
   );
 
   const storageReport = useMemo(
@@ -892,6 +989,16 @@ export const PortfolioProvider: React.FC<{ children: React.ReactNode }> = ({ chi
   const addBankAccount = async (input: Omit<BankAccount, 'id' | 'updatedAt' | 'isActive'>) => {
     ensureOnlineForCloud();
     const now = new Date().toISOString();
+    const curBal = round2(input.currentBalance);
+    const oxMode: OxygenAllocationMode = input.oxygenMode === 'amount' ? 'amount' : 'percent';
+    const oxFixed =
+      oxMode === 'amount' ? Math.max(0, round2(input.oxygenFixedAmount ?? 0)) : undefined;
+    const syncedPct =
+      oxMode === 'amount'
+        ? curBal > 0
+          ? Math.min(100, round2((Math.min(curBal, oxFixed ?? 0) / curBal) * 100))
+          : 0
+        : Math.min(100, Math.max(0, round2(input.oxygenReservePercentage)));
 
     if (useCloud && supabase && user) {
       setSyncStatus('syncing');
@@ -903,8 +1010,8 @@ export const PortfolioProvider: React.FC<{ children: React.ReactNode }> = ({ chi
           display_name: input.displayName.trim(),
           account_identifier: input.accountIdentifier.trim(),
           opening_balance: round2(input.openingBalance),
-          current_balance: round2(input.currentBalance),
-          oxygen_reserve_percentage: round2(input.oxygenReservePercentage),
+          current_balance: curBal,
+          oxygen_reserve_percentage: syncedPct,
           is_active: true,
         })
         .select('*')
@@ -914,6 +1021,7 @@ export const PortfolioProvider: React.FC<{ children: React.ReactNode }> = ({ chi
         setErrorMessage(error.message);
         throw error;
       }
+      saveBankOxygenMode(data.id, { oxygenMode: oxMode, oxygenFixedAmount: oxFixed });
       const created: BankAccount = {
         id: data.id,
         bankName: data.bank_name,
@@ -922,6 +1030,8 @@ export const PortfolioProvider: React.FC<{ children: React.ReactNode }> = ({ chi
         openingBalance: Number(data.opening_balance),
         currentBalance: Number(data.current_balance),
         oxygenReservePercentage: Number(data.oxygen_reserve_percentage),
+        oxygenMode: oxMode,
+        oxygenFixedAmount: oxFixed,
         isActive: Boolean(data.is_active),
         updatedAt: data.updated_at,
       };
@@ -930,14 +1040,18 @@ export const PortfolioProvider: React.FC<{ children: React.ReactNode }> = ({ chi
       return;
     }
 
+    const newId = generateId();
+    saveBankOxygenMode(newId, { oxygenMode: oxMode, oxygenFixedAmount: oxFixed });
     const created: BankAccount = {
-      id: generateId(),
+      id: newId,
       bankName: input.bankName.trim(),
       displayName: input.displayName.trim(),
       accountIdentifier: input.accountIdentifier.trim(),
       openingBalance: round2(input.openingBalance),
-      currentBalance: round2(input.currentBalance),
-      oxygenReservePercentage: round2(input.oxygenReservePercentage),
+      currentBalance: curBal,
+      oxygenReservePercentage: syncedPct,
+      oxygenMode: oxMode,
+      oxygenFixedAmount: oxFixed,
       isActive: true,
       updatedAt: now,
     };
@@ -951,6 +1065,25 @@ export const PortfolioProvider: React.FC<{ children: React.ReactNode }> = ({ chi
     const existing = banks.find((b) => b.id === id);
     if (!existing) return;
 
+    const nextBalance = round2(patch.currentBalance ?? existing.currentBalance);
+    const nextMode: OxygenAllocationMode =
+      patch.oxygenMode ?? existing.oxygenMode ?? 'percent';
+    const nextFixed =
+      nextMode === 'amount'
+        ? Math.max(0, round2(patch.oxygenFixedAmount ?? existing.oxygenFixedAmount ?? 0))
+        : undefined;
+    const syncedPct =
+      nextMode === 'amount'
+        ? nextBalance > 0
+          ? Math.min(100, round2((Math.min(nextBalance, nextFixed ?? 0) / nextBalance) * 100))
+          : 0
+        : Math.min(
+            100,
+            Math.max(0, round2(patch.oxygenReservePercentage ?? existing.oxygenReservePercentage))
+          );
+
+    saveBankOxygenMode(id, { oxygenMode: nextMode, oxygenFixedAmount: nextFixed });
+
     const merged: BankAccount = {
       ...existing,
       ...patch,
@@ -958,11 +1091,10 @@ export const PortfolioProvider: React.FC<{ children: React.ReactNode }> = ({ chi
       displayName: (patch.displayName ?? existing.displayName).trim(),
       accountIdentifier: (patch.accountIdentifier ?? existing.accountIdentifier).trim(),
       openingBalance: round2(patch.openingBalance ?? existing.openingBalance),
-      currentBalance: round2(patch.currentBalance ?? existing.currentBalance),
-      oxygenReservePercentage: Math.min(
-        100,
-        Math.max(0, round2(patch.oxygenReservePercentage ?? existing.oxygenReservePercentage))
-      ),
+      currentBalance: nextBalance,
+      oxygenReservePercentage: syncedPct,
+      oxygenMode: nextMode,
+      oxygenFixedAmount: nextFixed,
       updatedAt: new Date().toISOString(),
     };
 
@@ -1344,6 +1476,11 @@ export const PortfolioProvider: React.FC<{ children: React.ReactNode }> = ({ chi
     saveRetentionPrefs({
       dataRetentionYears: next.dataRetentionYears,
       autoDeleteOldData: next.autoDeleteOldData,
+    });
+    saveOxygenPrefs({
+      oxygenTargetMode: next.oxygenTargetMode,
+      oxygenTargetPercent: next.oxygenTargetPercent,
+      oxygenTargetAmount: next.oxygenTargetAmount,
     });
     if (useCloud && supabase && user && navigator.onLine) {
       await supabase.from('application_settings').upsert(
