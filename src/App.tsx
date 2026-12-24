@@ -61,7 +61,7 @@ const AuthenticatedShell: React.FC = () => {
 };
 
 const RootRouter: React.FC = () => {
-  const { user, isDemoMode, loading } = useAuth();
+  const { user, isDemoMode, isPasswordRecovery, loading } = useAuth();
 
   if (loading) {
     return (
@@ -71,7 +71,7 @@ const RootRouter: React.FC = () => {
     );
   }
 
-  if (!user && !isDemoMode) {
+  if ((!user && !isDemoMode) || isPasswordRecovery) {
     return <AuthScreen />;
   }
 

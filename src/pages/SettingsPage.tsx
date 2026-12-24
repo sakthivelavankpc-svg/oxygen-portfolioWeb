@@ -12,6 +12,8 @@ import {
   FileSpreadsheet,
   HardDrive,
   AlertTriangle,
+  KeyRound,
+  Mail,
 } from 'lucide-react';
 import { useAuth } from '../context/AuthContext';
 import { usePortfolio } from '../context/PortfolioContext';
@@ -28,6 +30,8 @@ export const SettingsPage: React.FC = () => {
     isSupabaseReady,
     signOut,
     exitDemoMode,
+    updatePassword,
+    updateEmail,
   } = useAuth();
   const {
     assetGroups,
@@ -50,6 +54,10 @@ export const SettingsPage: React.FC = () => {
   const [confirmClearOpen, setConfirmClearOpen] = useState(false);
   const [confirmPurgeOpen, setConfirmPurgeOpen] = useState(false);
   const [statusMsg, setStatusMsg] = useState<string | null>(null);
+  const [newPass, setNewPass] = useState('');
+  const [confirmPass, setConfirmPass] = useState('');
+  const [newEmailInput, setNewEmailInput] = useState('');
+  const [credBusy, setCredBusy] = useState(false);
 
   const handleImport = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
@@ -117,6 +125,115 @@ export const SettingsPage: React.FC = () => {
           </div>
         </div>
       </div>
+
+
+      {/* Update Login Credentials (Password & Email) */}
+      {!isDemoMode && isSupabaseReady && (
+        <div className="card-surface p-5">
+          <h3 className="mb-3 flex items-center gap-2 text-sm font-bold text-slate-900">
+            <KeyRound className="h-4 w-4 text-blue-700" />
+            Update Login Credentials (Password &amp; Email ID)
+          </h3>
+
+          <div className="grid gap-4 md:grid-cols-2">
+            {/* Change Password */}
+            <form
+              onSubmit={async (e) => {
+                e.preventDefault();
+                if (newPass.length < 6) {
+                  setStatusMsg('New password must be at least 6 characters.');
+                  return;
+                }
+                if (newPass !== confirmPass) {
+                  setStatusMsg('Passwords do not match. Please re-enter.');
+                  return;
+                }
+                setCredBusy(true);
+                const res = await updatePassword(newPass);
+                setCredBusy(false);
+                if (res.error) {
+                  setStatusMsg(`Password update failed: ${res.error}`);
+                } else {
+                  setNewPass('');
+                  setConfirmPass('');
+                  setStatusMsg('Your login password has been updated successfully.');
+                }
+              }}
+              className="space-y-2.5 rounded-xl border border-slate-200 p-4"
+            >
+              <p className="text-xs font-bold text-slate-800">Change Password</p>
+              <input
+                type="password"
+                minLength={6}
+                required
+                value={newPass}
+                onChange={(e) => setNewPass(e.target.value)}
+                placeholder="New password (min 6 chars)"
+                className="w-full rounded-xl border border-slate-200 px-3 py-2 text-xs focus:border-blue-600 focus:outline-none"
+              />
+              <input
+                type="password"
+                minLength={6}
+                required
+                value={confirmPass}
+                onChange={(e) => setConfirmPass(e.target.value)}
+                placeholder="Confirm new password"
+                className="w-full rounded-xl border border-slate-200 px-3 py-2 text-xs focus:border-blue-600 focus:outline-none"
+              />
+              <button
+                type="submit"
+                disabled={credBusy}
+                className="btn-blue w-full py-2 text-xs"
+              >
+                Update Password
+              </button>
+            </form>
+
+            {/* Change Email ID */}
+            <form
+              onSubmit={async (e) => {
+                e.preventDefault();
+                if (!newEmailInput.trim()) return;
+                setCredBusy(true);
+                const res = await updateEmail(newEmailInput.trim());
+                setCredBusy(false);
+                if (res.error) {
+                  setStatusMsg(`Email update failed: ${res.error}`);
+                } else {
+                  setNewEmailInput('');
+                  setStatusMsg(
+                    'Verification email sent! Please confirm the link sent to your email address to complete the change.'
+                  );
+                }
+              }}
+              className="space-y-2.5 rounded-xl border border-slate-200 p-4"
+            >
+              <p className="flex items-center gap-1.5 text-xs font-bold text-slate-800">
+                <Mail className="h-3.5 w-3.5 text-blue-700" />
+                Change Login Email ID
+              </p>
+              <p className="text-[11px] text-slate-500">
+                Current: <strong>{userEmail}</strong>
+              </p>
+              <input
+                type="email"
+                required
+                value={newEmailInput}
+                onChange={(e) => setNewEmailInput(e.target.value)}
+                placeholder="Enter new email address"
+                className="w-full rounded-xl border border-slate-200 px-3 py-2 text-xs focus:border-blue-600 focus:outline-none"
+              />
+              <button
+                type="submit"
+                disabled={credBusy}
+                className="btn-secondary w-full py-2 text-xs"
+              >
+                Send Email Change Link
+              </button>
+            </form>
+          </div>
+        </div>
+      )}
 
       {/* Supabase 500 MB Storage Monitor & 1-Year / 2-Year Auto-Cleanup */}
       <div className="card-surface p-5">

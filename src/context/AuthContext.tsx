@@ -6,12 +6,17 @@ interface AuthContextValue {
   user: User | null;
   isDemoMode: boolean;
   isSupabaseReady: boolean;
+  isPasswordRecovery: boolean;
   loading: boolean;
   displayName: string;
   userEmail: string;
   signIn: (email: string, password: string) => Promise<{ error: string | null }>;
   signUp: (email: string, password: string, fullName: string) => Promise<{ error: string | null }>;
   resetPassword: (email: string) => Promise<{ error: string | null }>;
+  sendMagicLink: (email: string) => Promise<{ error: string | null }>;
+  updatePassword: (newPassword: string) => Promise<{ error: string | null }>;
+  updateEmail: (newEmail: string) => Promise<{ error: string | null }>;
+  clearPasswordRecovery: () => void;
   signOut: () => Promise<void>;
   enterDemoMode: () => void;
   exitDemoMode: () => void;
@@ -22,6 +27,7 @@ const DEMO_FLAG_KEY = 'oxygen_portfolio_demo_mode_v1';
 
 export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children }) => {
   const [user, setUser] = useState<User | null>(null);
+  const [isPasswordRecovery, setIsPasswordRecovery] = useState<boolean>(false);
   const [isDemoMode, setIsDemoMode] = useState<boolean>(() => {
     if (!isSupabaseConfigured) return true;
     return localStorage.getItem(DEMO_FLAG_KEY) === 'true';
@@ -50,8 +56,11 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
         if (mounted) setLoading(false);
       });
 
-    const { data: listener } = supabase.auth.onAuthStateChange((_event, session) => {
+    const { data: listener } = supabase.auth.onAuthStateChange((event, session) => {
       if (!mounted) return;
+      if (event === 'PASSWORD_RECOVERY') {
+        setIsPasswordRecovery(true);
+      }
       setUser(session?.user ?? null);
       if (session?.user) {
         setIsDemoMode(false);
@@ -89,11 +98,40 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     return { error: error ? error.message : null };
   };
 
+  const sendMagicLink = async (email: string) => {
+    if (!supabase) return { error: 'Supabase is not configured yet.' };
+    const { error } = await supabase.auth.signInWithOtp({
+      email,
+      options: {
+        emailRedirectTo: window.location.origin + window.location.pathname,
+      },
+    });
+    return { error: error ? error.message : null };
+  };
+
+  const updatePassword = async (newPassword: string) => {
+    if (!supabase) return { error: 'Supabase is not configured yet.' };
+    const { error } = await supabase.auth.updateUser({ password: newPassword });
+    if (!error) {
+      setIsPasswordRecovery(false);
+    }
+    return { error: error ? error.message : null };
+  };
+
+  const updateEmail = async (newEmail: string) => {
+    if (!supabase) return { error: 'Supabase is not configured yet.' };
+    const { error } = await supabase.auth.updateUser({ email: newEmail });
+    return { error: error ? error.message : null };
+  };
+
+  const clearPasswordRecovery = () => setIsPasswordRecovery(false);
+
   const signOut = async () => {
     if (supabase && user) {
       await supabase.auth.signOut();
     }
     setUser(null);
+    setIsPasswordRecovery(false);
     setIsDemoMode(false);
     localStorage.removeItem(DEMO_FLAG_KEY);
   };
@@ -120,12 +158,17 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
         user,
         isDemoMode,
         isSupabaseReady: isSupabaseConfigured,
+        isPasswordRecovery,
         loading,
         displayName,
         userEmail,
         signIn,
         signUp,
         resetPassword,
+        sendMagicLink,
+        updatePassword,
+        updateEmail,
+        clearPasswordRecovery,
         signOut,
         enterDemoMode,
         exitDemoMode,
